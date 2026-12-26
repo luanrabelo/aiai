@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="pt-BR" class="bg-white">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WeBird: detecções do BirdNET</title>
+  <meta name="description" content="Painel de detecções do BirdNET por áudio, com fotos do iNaturalist, taxonomia do NCBI e conservação da IUCN e do SALVE.">
+  <link rel="icon" href="data:,">
+  <link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body class="bg-white pb-12 font-sans text-base tabular-nums text-ink lg:flex lg:h-screen lg:flex-col lg:overflow-hidden">
+  <header class="flex flex-wrap items-center gap-x-5 gap-y-2.5 border-b-2 border-ink px-4 py-2.5 lg:flex-nowrap">
+    <h1 class="text-[22px] font-extrabold tracking-tight">WeBird</h1>
+    <p id="source" class="min-w-0 flex-1 truncate text-muted max-md:invisible"></p>
+    <div class="order-1 flex w-full items-center gap-2.5 lg:order-none lg:w-auto">
+      <label for="confidence" class="font-semibold">Confidence mínima</label>
+      <input type="range" id="confidence" min="0" max="1" step="0.01" value="0.5" class="h-7 min-w-0 flex-1 accent-blue lg:w-44 lg:flex-none xl:w-60">
+      <output id="confidence-value" for="confidence" class="w-12 text-xl font-bold"></output>
+    </div>
+    <input type="search" id="search" placeholder="Filtrar espécie ou áudio" aria-label="Filtrar espécie ou áudio" class="order-2 h-9 w-full rounded border border-[#8b949e] bg-white px-2.5 lg:order-none lg:w-52">
+    <button type="button" id="report" disabled class="disabled:opacity-40 whitespace-nowrap rounded border border-ink px-3.5 py-1.5 font-semibold hover:bg-faint">Relatório PDF</button>
+    <label class="cursor-pointer whitespace-nowrap rounded border border-ink bg-ink px-3.5 py-1.5 font-semibold text-white focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-blue">Abrir CSV<input type="file" id="file" accept=".csv,.txt,text/csv" multiple class="sr-only"></label>
+  </header>
+  <p id="error" class="bg-[#b3180a] px-4 py-2 text-white" role="alert" hidden></p>
+
+  <div class="lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-[250px_minmax(0,1fr)_310px] lg:grid-rows-[auto_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)_350px]">
+    <nav class="flex min-h-0 min-w-0 flex-col border-b border-line max-lg:max-h-80 lg:col-start-1 lg:row-span-2 lg:border-b-0 lg:border-r" aria-labelledby="t-taxa">
+      <div class="border-b border-ink px-4 pb-1.5 pt-3">
+        <h2 id="t-taxa" class="font-bold">Taxonomia <span class="text-xs font-normal text-muted">NCBI</span></h2>
+        <p id="taxa-note" class="text-sm text-muted" aria-live="polite"></p>
+        <div class="mt-2 grid grid-cols-[minmax(0,1fr)_40px_40px] text-xs font-semibold"><span>Nas espécies: <span class="font-normal">SALVE e IUCN</span></span><span class="text-right">Gên.</span><span class="text-right">Esp.</span></div>
+      </div>
+      <div id="taxa" class="min-h-0 flex-1 overflow-y-auto pb-4"></div>
+    </nav>
+
+    <div class="grid gap-7 border-b border-line px-4 py-3 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] lg:col-start-2 lg:row-start-1">
+      <figure id="activity" class="min-w-0"></figure>
+      <section aria-labelledby="t-conservation" class="min-w-0"><h2 id="t-conservation" class="font-bold">Conservação <span class="text-xs font-normal text-muted">espécies por categoria</span></h2><div id="conservation"></div></section>
+    </div>
+
+    <main id="audio-panel" aria-label="Detecções por áudio" class="min-w-0 max-lg:max-h-[85vh] max-lg:overflow-y-auto lg:col-start-2 lg:row-start-2 lg:overflow-y-auto">
+      <div class="sticky top-0 z-[2] bg-white">
+        <div id="filters" class="flex flex-wrap items-center gap-2 px-4 pt-2" hidden></div>
+        <div class="hidden h-9 items-center gap-x-3 border-b border-ink pr-4 text-xs font-semibold md:grid md:grid-cols-[132px_48px_minmax(0,1fr)_minmax(70px,.45fr)_44px_44px_44px_64px]" aria-hidden="true" id="cols">
+          <span class="pl-4">Áudio</span><span class="col-span-2">Espécie</span><span>Momento</span><span class="text-center">Confid.</span><span class="text-center">SALVE</span><span class="text-center">IUCN</span><span class="text-center">Tendência</span>
+        </div>
+      </div>
+      <div id="audios"></div>
+    </main>
+
+    <aside id="detail" aria-label="Espécie em destaque" class="min-w-0 border-line max-lg:border-t-8 lg:col-start-3 lg:row-span-2 lg:row-start-1 lg:overflow-y-auto lg:border-l"></aside>
+  </div>
+
+  <footer class="fixed inset-x-0 bottom-0 z-[3] h-12 border-t border-line bg-white px-4 py-1.5 text-center text-sm">
+    <p class="truncate font-semibold">Desenvolvido por Luan Rabelo e Renato Moreira-Oliveira</p>
+    <p class="text-xs text-muted">Instituto Tecnológico Vale</p>
+  </footer>
+
+  <dialog id="modal" aria-labelledby="modal-title" class="h-[92vh] max-h-none w-[95vw] max-w-[1180px] overflow-y-auto bg-white p-0 text-ink backdrop:bg-black/50"></dialog>
+  <div id="tip" role="tooltip" class="pointer-events-none fixed z-[9] max-w-[300px] break-words bg-ink px-2 py-1 text-xs text-white" hidden></div>
+</body>
+</html>

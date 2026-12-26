@@ -1,0 +1,13 @@
+# Segredos: nunca versionar
+.dev.vars
+.env
+
+# Dados de campo: ficam só no computador
+*.csv
+examples/
+
+# Gerados localmente
+node_modules/
+proxy/.cache/
+.wrangler/
+*.md

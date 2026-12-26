@@ -1,0 +1,7 @@
+name = "webird-iucn"
+main = "worker.mjs"
+compatibility_date = "2026-11-01"
+
+[vars]
+# Origens autorizadas a usar o proxy, separadas por vírgula.
+ALLOWED_ORIGINS = "https://luanrabelo.github.io"
