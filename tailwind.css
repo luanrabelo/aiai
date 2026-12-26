@@ -6,5 +6,24 @@
   @font-face { font-family: Archivo; src: url(fonts/archivo.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
   :root { color-scheme: light; }
   :focus-visible { outline: 2px solid theme(colors.blue.DEFAULT); outline-offset: 1px; }
+  mark { background: #ffe58a; color: inherit; border-radius: 2px; }
+  /* Cursor de texto escuro com contorno claro: o do sistema some sobre o fundo branco em alguns Windows. */
+  input[type="search"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='24'%3E%3Cpath d='M4 3h3l1 1 1-1h3M8 4v16M4 21h3l1-1 1 1h3' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M4 3h3l1 1 1-1h3M8 4v16M4 21h3l1-1 1 1h3' fill='none' stroke='%2314181d' stroke-width='1.6'/%3E%3C/svg%3E") 8 12, text; }
   [hidden] { display: none !important; }
 }
+
+@layer components {
+  .info { @apply inline-block size-4 shrink-0 cursor-help rounded-full align-middle text-[#7b8591] hover:text-blue; }
+  .info svg { @apply pointer-events-none block size-full fill-current; }
+  .btn { @apply h-9 whitespace-nowrap rounded border border-ink px-3 font-semibold hover:bg-faint disabled:opacity-40; }
+}
+/* Dicas (Tippy) e tutorial (driver.js) com a cara do painel. */
+.tippy-box[data-theme~="webird"] { background: theme(colors.ink); color: #fff; font-size: 12px; line-height: 17px; border-radius: 4px; }
+.tippy-box[data-theme~="webird"] .tippy-content { padding: 6px 9px; overflow-wrap: anywhere; }
+.tippy-box[data-theme~="webird"][data-placement^="top"] > .tippy-arrow::before { border-top-color: theme(colors.ink); }
+.tippy-box[data-theme~="webird"][data-placement^="bottom"] > .tippy-arrow::before { border-bottom-color: theme(colors.ink); }
+.driver-popover.tour { font-family: Archivo, "Segoe UI", sans-serif; max-width: 340px; border-radius: 6px; color: theme(colors.ink); }
+.driver-popover.tour .driver-popover-title { font: 700 17px/22px Archivo, sans-serif; }
+.driver-popover.tour .driver-popover-description { font: 400 14px/20px Archivo, sans-serif; }
+.driver-popover.tour .driver-popover-footer button { font: 600 13px/18px Archivo, sans-serif; text-shadow: none; border: 1px solid theme(colors.ink); border-radius: 4px; padding: 4px 10px; background: #fff; color: theme(colors.ink); }
+.driver-popover.tour .driver-popover-footer .driver-popover-next-btn { background: theme(colors.ink); color: #fff; }

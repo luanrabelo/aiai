@@ -1,8 +1,10 @@
 import { parseBirdnet, groupByFile } from "./csv.js";
-import { h, CATEGORIES, RANK, RAMP, SOURCES, colorOf, shade, num, plural, pct, hh, baseName, recordedAt, skeleton, textButton } from "./util.js";
+import { h, category, forgetDates, info, RANK, RAMP, SOURCES, TRENDS, colorOf, shade, num, plural, pct, hh, baseName, recordedAt, skeleton, textButton } from "./util.js";
+import { LANGS, getLang, locale, setLang, tr, translatePage } from "./i18n.js";
 import * as api from "./api.js";
 import * as sources from "./sources.js";
-import { codeOf, commonName, taxonOf, NOISE, UNPLACED } from "./sources.js";
+import { actionsOf, codeOf, commonName, taxonOf, threatsOf, trendOf, NOISE, UNPLACED } from "./sources.js";
+import { combo, includes, mark } from "./ui.js";
 import { badge, minuteTrack, openModal, renderDetail, repaint, roundPhoto, trend } from "./species.js";
 
 const $ = (id) => document.getElementById(id);
@@ -11,21 +13,55 @@ const state = {
   raw: [], source: "", total: 0, end: 60,
   all: [], visible: [], species: [], files: [],
   selected: null,
-  status: null, // { source, code }: filtro por categoria
-  taxon: null, // { rank, name }: filtro por ordem, família, gênero ou espécie
+  filters: {}, // grupo -> valores marcados
 };
+/** Grupos de filtro: dentro de um grupo vale qualquer valor marcado; entre grupos, todos. */
+const RANKS = ["order", "family", "genus", "species"];
+const GROUPS = { order: "Ordem", family: "Família", genus: "Gênero", species: "Espécie", salve: "SALVE", iucn: "IUCN", trendSalve: "Tendência no SALVE", trendIucn: "Tendência na IUCN", threat: "Ameaças", audio: "Áudio" };
+const STATUS = ["salve", "iucn"];
+const clearFilters = (names = Object.keys(GROUPS)) => { for (const k of names) state.filters[k] = new Set(); };
+clearFilters();
+function valuesOf(group, sci) {
+  if (RANKS.includes(group)) return [taxonOf(sci)[group]];
+  if (!api.isSpecies(sci)) return [];
+  if (STATUS.includes(group)) return [codeOf(group, sci)];
+  if (group === "trendSalve") return [trendOf("salve", sci)];
+  if (group === "trendIucn") return [trendOf("iucn", sci)];
+  return threatsOf(sci).list.map((t) => t.group);
+}
+const labelOf = (group, v) => (STATUS.includes(group) ? category(v) : tr(group.startsWith("trend") ? TRENDS[v].text : v));
+/** `skip`: grupos ignorados, para cada painel mostrar o que resta com os outros filtros. */
+function passes(sci, skip = []) {
+  const active = Object.keys(GROUPS).filter((g) => g !== "audio" && state.filters[g].size && !skip.includes(g));
+  const hit = (g) => valuesOf(g, sci).some((v) => state.filters[g].has(v));
+  const taxa = active.filter((g) => RANKS.includes(g));
+  return (!taxa.length || taxa.some(hit)) && active.filter((g) => !RANKS.includes(g)).every(hit);
+}
+/** Clique em um valor: mostra só ele; de novo, volta a mostrar tudo. */
+function only(group, value, siblings) {
+  const on = state.filters[group].has(value) && siblings.reduce((n, g) => n + state.filters[g].size, 0) === 1;
+  clearFilters(siblings);
+  if (!on) state.filters[group].add(value);
+  update();
+}
 const rows = new Map(); // espécie -> linhas da lista de áudios
 const isRow = "group/hit";
 
 // ---------- Carregar ----------
 
+/** Só troca o conteúdo quando ele mudou, para não redesenhar sob o mouse. */
+function swap(box, ...nodes) {
+  const next = h("div", {}, nodes);
+  if (next.innerHTML !== box.innerHTML) box.replaceChildren(...next.childNodes);
+}
+
 /** Desenho da página enquanto o CSV é lido. */
 function skeletons() {
   $("taxa").replaceChildren(...taxaSkeleton());
-  $("activity").replaceChildren(h("h2", { class: "mb-2 font-bold" }, "Detecções por dia e hora"), skeleton("h-44 w-full"));
+  $("activity").replaceChildren(h("h2", { class: "mb-2 font-bold" }, tr("Detecções por dia e hora")), skeleton("h-44 w-full"));
   $("conservation").replaceChildren(skeleton("mt-3 h-32 w-full"));
   $("audios").replaceChildren(...Array.from({ length: 8 }, () => h("div", { class: "flex items-center gap-3 border-b border-line px-4 py-2" },
-    skeleton("h-8 w-24"), skeleton("size-12 !rounded-full"), skeleton("h-8 flex-1"), skeleton("h-3 w-28"), skeleton("size-7 !rounded-full"), skeleton("size-7 !rounded-full"))));
+    skeleton("h-8 w-24"), skeleton("size-16 !rounded-full"), skeleton("h-8 flex-1"), skeleton("h-3 w-28"), skeleton("size-7 !rounded-full"), skeleton("size-7 !rounded-full"))));
   $("detail").replaceChildren(skeleton("h-56 w-full !rounded-none"), h("div", { class: "grid gap-3 p-4" }, skeleton("h-7 w-3/4"), skeleton("h-4 w-1/2"), skeleton("h-28 w-full")));
 }
 const taxaSkeleton = () => Array.from({ length: 14 }, (_, i) => h("div", { class: "px-4 py-1.5" }, skeleton(["h-4 w-full", "ml-3 h-4 w-3/4", "ml-6 h-4 w-1/2"][i % 3])));
@@ -35,7 +71,7 @@ function show(list) {
   for (const { name, text } of list) {
     try {
       const found = parseBirdnet(text, name);
-      if (!found.length) problems.push(`${name}: nenhuma detecção encontrada`);
+      if (!found.length) problems.push(`${name}: ${tr("nenhuma detecção encontrada")}`);
       for (const d of found) detections.push(d);
     } catch (e) {
       problems.push(`${name}: ${e.message}`);
@@ -53,10 +89,13 @@ function show(list) {
   const slider = $("confidence");
   slider.min = Math.floor(low * 100) / 100;
   slider.value = high >= 0.5 ? Math.max(0.5, slider.min) : slider.min;
-  Object.assign(state, { raw: detections, end: Math.max(end, 1), selected: null, status: null, taxon: null, source: list.map((s) => s.name).join(", ") });
-  $("search").value = "";
+  state.common = new Map(detections.map((d) => [d.sci, d.common]));
+  Object.assign(state, { raw: detections, end: Math.max(end, 1), selected: null, source: list.map((s) => s.name).join(", ") });
+  clearFilters();
+  closeFilters();
+  $("taxa-search").value = state.term = "";
   $("report").disabled = false;
-  $("source").textContent = state.source;
+  $("source").textContent = tr(state.source);
   update();
   return true;
 }
@@ -78,43 +117,40 @@ async function start() {
     const last = JSON.parse(localStorage.getItem("webird:last"));
     if (last && show(last)) return;
   } catch {}
-  try {
-    const res = await fetch("exemplo.csv");
-    if (!res.ok) throw 0;
-    show([{ name: "exemplo.csv", text: await res.text() }]);
-    $("source").textContent = "Dados de exemplo. Abra ou arraste o seu CSV.";
-  } catch {
-    welcome();
-  }
+  welcome();
+}
+async function example() {
+  const { exampleCsv } = await import("./example.js");
+  show([{ name: "Dados fictícios de exemplo", text: exampleCsv() }]);
 }
 
-/** Primeira visita, sem dados de exemplo publicados. */
+/** Primeira visita: ainda sem dados. */
 function welcome() {
   for (const id of ["taxa", "activity", "conservation", "detail"]) $(id).replaceChildren();
-  $("taxa-note").textContent = "Aparece quando você abrir um CSV";
+  $("taxa-note").textContent = tr("Aparece quando você abrir um CSV");
   $("audios").replaceChildren(h("div", { class: "mx-auto max-w-[52ch] px-4 py-16" },
-    h("h2", { class: "text-2xl font-bold leading-tight tracking-tight" }, "Abra um CSV do BirdNET para começar"),
-    h("p", { class: "mb-5 mt-3 leading-relaxed" }, "Arraste o arquivo para esta página ou escolha no seu computador. Ele é lido no navegador e não é enviado a nenhum servidor; só os nomes das espécies são consultados no iNaturalist, NCBI, SALVE e IUCN."),
-    h("button", { type: "button", class: "rounded bg-ink px-3.5 py-1.5 font-semibold text-white", onclick: () => $("file").click() }, "Escolher CSV")));
+    h("h2", { class: "text-2xl font-bold leading-tight tracking-tight" }, tr("Abra um CSV do BirdNET para começar")),
+    h("p", { class: "mb-5 mt-3 leading-relaxed" }, tr("Arraste o arquivo para esta página ou escolha no seu computador. Ele é lido no navegador e não é enviado a nenhum servidor; só os nomes das espécies são consultados no iNaturalist, NCBI, SALVE e IUCN.")),
+    h("button", { type: "button", class: "rounded bg-ink px-3.5 py-1.5 font-semibold text-white", onclick: () => $("file").click() }, tr("Escolher CSV")),
+    h("button", { type: "button", class: "ml-2.5 rounded border border-ink px-3.5 py-1.5 font-semibold hover:bg-faint", onclick: example }, tr("Ver com dados de exemplo"))));
 }
 
 // ---------- Filtro e agregação ----------
 
 function update() {
   const min = +$("confidence").value;
-  const term = $("search").value.trim().toLowerCase();
   $("confidence-value").textContent = `${Math.round(min * 100)}%`;
 
-  const matches = (d) => !term ||
-    `${d.sci}\n${d.common}\n${api.peek("inat", d.sci)?.common || ""}\n${baseName(d.file)}`.toLowerCase().includes(term);
-  const base = state.raw.filter((d) => d.conf >= min && matches(d));
-  // Cada filtro mostra as contagens que restam com os outros filtros aplicados.
-  const byStatus = (d) => !state.status || (api.isSpecies(d.sci) && codeOf(state.status.source, d.sci) === state.status.code);
-  const byTaxon = (d) => !state.taxon || taxonOf(d.sci)[state.taxon.rank] === state.taxon.name;
+  state.pool = [...new Set(state.raw.filter((d) => d.conf >= min).map((d) => d.sci))];
+  state.audios = [...new Set(state.raw.map((d) => d.file))];
+  const { audio } = state.filters;
+  const base = state.raw.filter((d) => d.conf >= min && (!audio.size || audio.has(baseName(d.file))));
+  // Cada painel mostra as contagens que restam com os filtros dos outros.
   state.all = summarize(base);
-  state.forStatus = summarize(base.filter(byTaxon));
-  state.forTaxa = summarize(base.filter(byStatus));
-  state.visible = base.filter((d) => byStatus(d) && byTaxon(d));
+  state.forStatus = state.all.filter((s) => passes(s.sci, STATUS));
+  state.forTaxa = state.all.filter((s) => passes(s.sci, RANKS));
+  const kept = new Set(state.all.filter((s) => passes(s.sci)).map((s) => s.sci));
+  state.visible = base.filter((d) => kept.has(d.sci));
   state.species = summarize(state.visible);
   const when = (f) => { const at = recordedAt(f.file); return at ? at.day + at.time : ""; };
   state.files = groupByFile(state.visible).sort((a, b) => when(a).localeCompare(when(b)));
@@ -129,9 +165,11 @@ function update() {
   renderConservation();
   renderTaxa();
   renderFilters();
+  renderFilterPanel();
   renderAudios();
   showDetail();
   sources.kick();
+  dropTips();
 }
 
 function summarize(detections) {
@@ -162,24 +200,25 @@ function renderActivity() {
     hours[at.hour] += species.length;
   }
   const title = h("h2", { class: "mb-2 flex flex-wrap items-center justify-between gap-x-3 font-bold" },
-    h("span", {}, "Detecções por dia e hora ", h("span", { class: "text-xs font-normal text-muted", id: "totals", "data-tip": "Uma detecção é uma espécie em um áudio" }, `${num(state.total)} em ${plural(state.files.length, "áudio", "áudios")}`)),
-    days.size > 0 && h("span", { class: "flex items-center gap-0.5 text-xs font-normal text-muted", "aria-hidden": "true" }, "menos", h("span", { class: "w-1" }), RAMP.map((c) => h("span", { class: "h-2.5 w-3", style: `background:${c}` })), h("span", { class: "w-1" }), "mais"));
+    h("span", { class: "flex items-center gap-1.5" }, tr("Detecções por dia e hora"), h("span", { class: "text-xs font-normal text-muted", id: "totals" }, tr("{a} em {b}", { a: num(state.total), b: plural(state.files.length, "áudio", "áudios") })),
+      info(tr("Uma detecção é uma espécie em um áudio. As barras somam cada hora do dia; os quadrados mostram cada dia. Clique em um quadrado para ir até os áudios."))),
+    days.size > 0 && h("span", { class: "flex items-center gap-0.5 text-xs font-normal text-muted", "aria-hidden": "true" }, tr("menos"), h("span", { class: "w-1" }), RAMP.map((c) => h("span", { class: "h-2.5 w-3", style: `background:${c}` })), h("span", { class: "w-1" }), tr("mais")));
   if (!days.size) {
-    $("activity").replaceChildren(title, h("p", { class: "text-sm text-muted" }, state.visible.length ? "Os nomes dos áudios não trazem data e hora (AAAAMMDD_HHMMSS)." : "Nenhuma detecção com esses filtros."));
+    $("activity").replaceChildren(title, h("p", { class: "text-sm text-muted" }, state.visible.length ? tr("Os nomes dos áudios não trazem data e hora (AAAAMMDD_HHMMSS).") : tr("Nenhuma detecção com esses filtros.")));
     return;
   }
   const top = Math.max(...hours);
   const max = Math.max(...[...days.values()].flatMap((d) => d.hours));
   const axis = (text) => h("span", { class: "self-end text-xs leading-[15px] text-muted" }, text);
   $("activity").replaceChildren(title,
-    h("div", { class: "grid max-h-60 grid-cols-[38px_repeat(24,minmax(0,1fr))] gap-px overflow-y-auto md:gap-0.5" },
-      axis("Total"),
-      hours.map((n, i) => h("span", { class: "group flex h-11 items-end", "data-tip": `${hh(i)}: ${num(n)} detecções no total` },
+    h("div", { class: "grid max-h-60 min-h-0 flex-1 grid-rows-[minmax(44px,1fr)] auto-rows-[15px] grid-cols-[44px_repeat(24,minmax(0,1fr))] gap-px overflow-y-auto md:gap-0.5" },
+      axis(tr("Total")),
+      hours.map((n, i) => h("span", { class: "group flex items-end", "data-tip": tr("{h}: {n} no total", { h: hh(i), n: plural(n, "detecção", "detecções") }) },
         h("span", { class: "w-full rounded-t-[3px] bg-blue group-hover:bg-blue-dark", style: `height:${(n / top) * 100}%` }))),
       [...days].sort(([a], [b]) => a.localeCompare(b)).map(([day, d]) => [
         axis(d.label),
         d.hours.map((n, i) => n
-          ? h("button", { type: "button", class: "h-[15px] hover:outline hover:outline-2 hover:outline-ink", style: `background:${shade(n, max)}`, "data-cell": `${day} ${i}`, "data-tip": `${d.label}, ${hh(i)}: ${plural(n, "detecção", "detecções")} em ${plural(d.audios[i], "áudio", "áudios")}. Clique para ver.`, "aria-label": `${d.label}, ${hh(i)}: ${n} detecções`, onclick: () => goToHour(day, i) })
+          ? h("button", { type: "button", class: "h-[15px] hover:outline hover:outline-2 hover:outline-ink", style: `background:${shade(n, max)}`, "data-cell": `${day} ${i}`, "data-tip": `${d.label}, ${hh(i)}: ${tr("{a} em {b}", { a: plural(n, "detecção", "detecções"), b: plural(d.audios[i], "áudio", "áudios") })}. ${tr("Clique para ver.")}`, "aria-label": `${d.label}, ${hh(i)}: ${plural(n, "detecção", "detecções")}`, onclick: () => goToHour(day, i) })
           : h("span", { class: "h-[15px] bg-faint" })),
       ]),
       axis(""), hours.map((_, i) => h("span", { class: "whitespace-nowrap text-xs leading-[15px] text-muted" }, i % 3 ? "" : hh(i)))));
@@ -197,30 +236,31 @@ function renderConservation() {
   const codes = RANK.filter((c) => base.includes(c) || counts.salve[c] || counts.iucn[c]);
   const row = (source, label) => {
     const done = Object.values(counts[source]).reduce((a, b) => a + b, 0), waiting = done < names.length, st = sources.stateOf(source);
-    const note = !waiting ? label : st === "failed" || st === "offline" ? textButton(`${WAITING[st]}, tentar de novo`, () => sources.retry(source))
-      : `${done} de ${names.length}${st === "paused" ? `, ${WAITING.paused}` : ""}`;
-    return h("tr", { class: "border-t border-line", "data-source": source },
-      h("th", { scope: "row", class: "py-1 text-left font-bold" }, SOURCES[source], h("span", { class: "block text-xs font-normal text-muted" }, note)),
+    const note = !waiting ? tr(label) : st === "failed" || st === "offline" ? textButton(`${tr(WAITING[st])}, ${tr("tentar de novo")}`, () => sources.retry(source))
+      : `${tr("{a} de {b}", { a: done, b: names.length })}${st === "paused" ? `, ${tr(WAITING.paused)}` : ""}`;
+    return h("tr", { class: "border-t border-line", "data-row": source },
+      h("th", { scope: "row", class: "text-left font-bold" }, SOURCES[source], h("span", { class: "block text-xs font-normal text-muted" }, note)),
       codes.map((c) => {
-        const n = counts[source][c], on = state.status?.source === source && state.status.code === c;
-        return h("td", { class: "text-center" }, n ? h("button", {
-          type: "button", class: "h-8 w-full rounded-sm font-bold hover:bg-faint aria-pressed:bg-ink aria-pressed:text-white", "aria-pressed": String(on), "data-code": c,
-          "aria-label": `${SOURCES[source]}, ${CATEGORIES[c]}: ${plural(n, "espécie", "espécies")}`, "data-tip": `${CATEGORIES[c]}. Clique para filtrar.`,
-          onclick: () => { state.status = on ? null : { source, code: c }; update(); },
-        }, num(n)) : waiting ? skeleton("mx-auto h-4 w-4") : h("span", { class: "text-[#8b949e]" }, "0"));
+        const n = counts[source][c], on = state.filters[source].has(c);
+        return h("td", { class: "p-0.5 text-center" }, n ? h("button", {
+          type: "button", class: "h-full min-h-9 w-full rounded text-lg font-bold hover:bg-faint aria-pressed:bg-ink aria-pressed:text-white", "aria-pressed": String(on), "data-source": source, "data-code": c,
+          "aria-label": `${SOURCES[source]}, ${category(c)}: ${plural(n, "espécie", "espécies")}`, "data-tip": `${category(c)}: ${plural(n, "espécie", "espécies")}. ${tr("Clique para filtrar.")}`,
+          onclick: () => only(source, c, STATUS),
+        }, num(n)) : waiting ? skeleton("mx-auto h-4 w-4") : h("span", { class: "text-lg text-[#8b949e]" }, "0"));
       }));
   };
-  $("conservation").replaceChildren(h("table", { class: "mt-2.5 w-full table-fixed border-collapse" },
-    h("thead", {}, h("tr", {}, h("td", { class: "w-[74px]" }), codes.map((c) => h("th", { scope: "col", class: "pb-1.5" },
-      h("span", { class: `mx-auto grid size-6 place-items-center rounded-full text-[11px] ${colorOf(c)}`, "data-tip": CATEGORIES[c], "aria-label": CATEGORIES[c] }, c === "none" ? "–" : c))))),
-    h("tbody", {}, row("salve", "Brasil"), row("iucn", "global"))));
+  // As linhas dividem por igual a altura do mapa de horários ao lado.
+  swap($("conservation"), h("table", { class: "h-full w-full table-fixed border-collapse" },
+    h("thead", {}, h("tr", { class: "h-9" }, h("td", { class: "w-[74px]" }), codes.map((c) => h("th", { scope: "col", class: "pb-1.5" },
+      h("span", { class: `mx-auto grid size-7 place-items-center rounded-full text-xs ${colorOf(c)}`, "data-tip": category(c), "aria-label": category(c) }, c === "none" ? "–" : c))))),
+    h("tbody", {}, row("salve", tr("Brasil")), row("iucn", tr("global")))));
 }
 
 // ---------- Taxonomia ----------
 
 const dot = (source, sci) => {
   const code = codeOf(source, sci);
-  return h("span", { class: `size-3 rounded-full ${code ? colorOf(code) : "animate-pulse bg-skeleton"}`, "data-tip": `${SOURCES[source]}: ${code ? CATEGORIES[code] || code : "consultando…"}` });
+  return h("span", { class: `size-3 rounded-full ${code ? colorOf(code) : "animate-pulse bg-skeleton"}`, "data-tip": `${SOURCES[source]}: ${code ? category(code) : tr("Consultando…")}` });
 };
 const TAXON = {
   order: "sticky top-0 z-[1] bg-white pl-4 pt-2 font-bold", family: "pl-6 font-semibold", genus: "pl-8 italic", species: "pl-11 italic text-muted aria-[current=true]:bg-blue-pick aria-[current=true]:text-ink",
@@ -248,42 +288,94 @@ function renderTaxa() {
       level = node.children;
     }
   }
-  $("taxa-note").replaceChildren(sources.stateOf("ncbi") === "failed" ? textButton("NCBI falhou, tentar de novo", () => sources.retry("ncbi"))
-    : waiting ? `Consultando, faltam ${waiting} espécies` : `${plural(total.family.size, "família", "famílias")}, ${plural(total.genus.size, "gênero", "gêneros")}, ${plural(total.species.size, "espécie", "espécies")}`);
+  $("taxa-note").replaceChildren(sources.stateOf("ncbi") === "failed" ? textButton(tr("NCBI falhou, tentar de novo"), () => sources.retry("ncbi"))
+    : waiting ? tr("Consultando, faltam {n} espécies", { n: waiting }) : `${plural(total.family.size, "família", "famílias")}, ${plural(total.genus.size, "gênero", "gêneros")}, ${plural(total.species.size, "espécie", "espécies")}`);
   if (!root.size) { $("taxa").replaceChildren(...(waiting ? taxaSkeleton() : [])); return; }
 
+  const term = $("taxa-search").value.trim();
   const last = (name) => [NOISE, UNPLACED].includes(name);
+  const alphabetical = (nodes) => [...nodes].sort(([a], [b]) => last(a) - last(b) || tr(a).localeCompare(tr(b), locale()));
+  const hits = (name, node) => includes(tr(name), term) || (node.rank === "species" && includes(speciesNames(name), term));
   const item = (name, node, genus) => {
     const { rank } = node, leaf = rank === "species";
-    const label = leaf && name.startsWith(`${genus} `) ? name.replace(genus, `${genus[0]}.`) : name;
-    const on = state.taxon?.rank === rank && state.taxon.name === name;
+    const label = leaf && !term && name.startsWith(`${genus} `) ? name.replace(genus, `${genus[0]}.`) : name;
+    const common = leaf && term && !includes(name, term) && includes(speciesNames(name), term) && speciesNames(name);
     return h("button", {
-      type: "button", "data-rank": rank, "data-sci": leaf ? name : null, "aria-pressed": String(on), "aria-current": leaf && name === state.selected ? "true" : null,
-      "aria-label": leaf ? name : `${name}: ${node.genera ? `${plural(node.genera, "gênero", "gêneros")}, ` : ""}${plural(node.species, "espécie", "espécies")}`,
-      class: `grid w-full grid-cols-[minmax(0,1fr)_40px_40px] items-center py-[3px] pr-4 text-left hover:bg-faint aria-pressed:!bg-ink aria-pressed:!text-white ${TAXON[rank]}`,
-      onclick: () => { state.taxon = on ? null : { rank, name }; update(); },
-    }, h("span", { class: "break-words" }, label),
+      type: "button", "data-rank": rank, "data-sci": leaf ? name : null, "aria-pressed": String(state.filters[rank].has(name)), "aria-current": leaf && name === state.selected ? "true" : null,
+      "aria-label": leaf ? name : `${tr(name)}: ${node.genera ? `${plural(node.genera, "gênero", "gêneros")}, ` : ""}${plural(node.species, "espécie", "espécies")}`,
+      class: `grid w-full grid-cols-[minmax(0,1fr)_40px_40px] items-center py-[3px] pr-4 text-left hover:bg-faint aria-pressed:!bg-ink aria-pressed:!text-white [&[aria-pressed=true]_mark]:text-ink ${TAXON[rank]}`,
+      onclick: () => only(rank, name, RANKS),
+    }, h("span", { class: "break-words" }, mark(tr(label), term), common && h("span", { class: "block text-xs not-italic" }, mark(common, term))),
       leaf ? api.isSpecies(name) && h("span", { class: "col-span-2 flex justify-end gap-1.5" }, dot("salve", name), dot("iucn", name))
         : [h("span", { class: "text-right not-italic" }, node.genera ? num(node.genera) : ""), h("span", { class: "text-right not-italic" }, num(node.species))]);
   };
-  const branch = (children, genus) => [...children].sort(([a, x], [b, y]) => y.species - x.species || a.localeCompare(b)).flatMap(([name, node]) =>
-    [item(name, node, genus), ...branch(node.children, node.rank === "genus" ? name : genus)]);
-  const scroll = $("taxa").scrollTop;
-  $("taxa").replaceChildren(...[...root]
-    .sort(([a, x], [b, y]) => last(a) - last(b) || (x.class !== "Aves") - (y.class !== "Aves") || y.species - x.species || a.localeCompare(b))
-    .map(([name, node]) => h("section", {}, item(name, node), branch(node.children))));
-  $("taxa").scrollTop = scroll;
+  // Na busca, mostra o que combina, os táxons acima e tudo que está dentro dele.
+  const branch = (children, genus, inside) => alphabetical(children).flatMap(([name, node]) => {
+    const hit = inside || !term || hits(name, node);
+    const below = branch(node.children, node.rank === "genus" ? name : genus, hit);
+    return hit || below.length ? [item(name, node, genus), ...below] : [];
+  });
+  const box = $("taxa"), scroll = box.dataset.term === term ? box.scrollTop : 0;
+  const sections = alphabetical(root).map((entry) => branch([entry])).filter((x) => x.length).map((x) => h("section", {}, x));
+  swap(box, ...(sections.length ? sections : [h("p", { class: "px-4 py-3 text-sm text-muted" }, tr("Nenhum táxon com “{term}”.", { term }))]));
+  box.dataset.term = term;
+  box.scrollTop = scroll;
+}
+const speciesNames = (sci) => (api.isSpecies(sci) ? [...new Set([api.commonOf(sci), state.common.get(sci)].filter(Boolean))].join(" · ") : "");
+
+/** Sugestões da busca: táxons, espécies e áudios. */
+function suggest(term) {
+  const out = new Map(), add = (o, rank) => { if (!out.has(o.value)) out.set(o.value, { ...o, rank }); };
+  for (const sci of state.pool || []) {
+    const t = taxonOf(sci), names = speciesNames(sci);
+    for (const r of ["order", "family", "genus"]) if (t[r] && includes(t[r], term)) add({ value: t[r], kind: tr(GROUPS[r]), group: r }, 0);
+    if (includes(sci, term) || includes(names, term)) add({ value: sci, note: names, kind: tr(api.isSpecies(sci) ? tr("Espécie") : tr("Som")), group: "species" }, 1);
+  }
+  for (const file of state.audios || []) if (includes(baseName(file), term)) add({ value: baseName(file), kind: tr("Áudio"), group: "audio" }, 2);
+  const starts = (o) => (includes(o.value.slice(0, term.length), term) ? 0 : 1);
+  return [...out.values()].sort((a, b) => starts(a) - starts(b) || a.rank - b.rank || a.value.localeCompare(b.value)).slice(0, 10);
 }
 
 /** Filtros ativos, sempre visíveis e removíveis. */
 function renderFilters() {
-  const chip = (label, clear) => h("button", { type: "button", class: "rounded bg-ink px-2.5 py-0.5 font-semibold text-white", "aria-label": `Remover filtro ${label}`, onclick: () => { clear(); update(); } }, label, h("span", { class: "ml-2", "aria-hidden": "true" }, "×"));
-  const chips = [
-    state.taxon && chip(state.taxon.name, () => { state.taxon = null; }),
-    state.status && chip(`${SOURCES[state.status.source]}: ${CATEGORIES[state.status.code]}`, () => { state.status = null; }),
-  ].filter(Boolean);
+  const chip = (label, clear) => h("button", { type: "button", class: "rounded bg-ink px-2.5 py-0.5 font-semibold text-white", "aria-label": tr("Remover filtro {f}", { f: label }), onclick: () => { clear(); update(); } }, label, h("span", { class: "ml-2", "aria-hidden": "true" }, "×"));
+  const active = Object.keys(GROUPS).flatMap((g) => [...state.filters[g]].map((v) => [g, v]));
+  const chips = active.map(([g, v]) => chip(RANKS.includes(g) || ["threat", "audio"].includes(g) ? tr(v) : `${tr(GROUPS[g])}: ${labelOf(g, v)}`, () => state.filters[g].delete(v)));
   $("filters").hidden = !chips.length;
-  $("filters").replaceChildren("Filtrando por", ...chips);
+  $("filters").replaceChildren(tr("Filtrando por"), ...chips, ...(chips.length > 1 ? [textButton(tr("Limpar todos"), () => { clearFilters(); update(); })] : []));
+  $("filter-button").textContent = active.length ? `${tr("Filtros")} (${active.length})` : tr("Filtros");
+}
+
+/** Lista com caixas de seleção. Redesenha só as opções, para não perder a busca nem o foco. */
+let optionTerm = "";
+function renderFilterPanel() {
+  const panel = $("filter-panel");
+  if (panel.hidden) return;
+  if (!panel.childElementCount) {
+    const input = h("input", { type: "search", placeholder: tr("Buscar filtro"), "aria-label": tr("Buscar filtro"), class: "h-8 w-full rounded border border-[#8b949e] px-2" });
+    input.addEventListener("input", () => { optionTerm = input.value.trim(); renderFilterPanel(); });
+    panel.append(h("div", { class: "border-b border-line p-2.5" }, input), h("div", { "data-options": "", class: "max-h-[min(420px,55vh)] overflow-y-auto px-2.5 pb-2.5" }),
+      h("div", { class: "flex justify-between border-t border-line px-2.5 py-2" }, textButton(tr("Limpar filtros"), () => { clearFilters(); update(); }), textButton(tr("Fechar"), () => { closeFilters(); $("filter-button").focus(); })));
+  }
+  const box = panel.querySelector("[data-options]"), scroll = box.scrollTop, focused = box.contains(document.activeElement) && document.activeElement.dataset.key;
+  const groups = ["salve", "iucn", "trendSalve", "trendIucn", "threat", "order", "family"].map((g) => {
+    const counts = new Map([...state.filters[g]].map((v) => [v, 0]));
+    for (const { sci } of state.all) if (passes(sci, RANKS.includes(g) ? RANKS : [g])) for (const v of valuesOf(g, sci)) if (v) counts.set(v, (counts.get(v) || 0) + 1);
+    const order = STATUS.includes(g) ? (a, b) => RANK.indexOf(a) - RANK.indexOf(b) : (a, b) => labelOf(g, a).localeCompare(labelOf(g, b), locale());
+    const values = [...counts.keys()].filter((v) => !optionTerm || includes(labelOf(g, v), optionTerm) || includes(tr(GROUPS[g]), optionTerm)).sort(order);
+    return values.length && h("div", { role: "group", "aria-label": tr(GROUPS[g]), class: "pt-3" }, h("p", { class: "pb-0.5 font-bold" }, tr(GROUPS[g])), values.map((v) =>
+      h("label", { class: "flex cursor-pointer items-center gap-2 py-0.5 hover:bg-faint" },
+        h("input", { type: "checkbox", class: "size-4 shrink-0 accent-blue", checked: state.filters[g].has(v), "data-key": `${g}:${v}`, onchange: (e) => { state.filters[g][e.target.checked ? "add" : "delete"](v); update(); } }),
+        STATUS.includes(g) && h("span", { class: `size-3 shrink-0 rounded-full ${colorOf(v)}` }),
+        h("span", { class: "min-w-0 flex-1" }, mark(labelOf(g, v), optionTerm)), h("span", { class: "text-xs text-muted" }, num(counts.get(v))))));
+  }).filter(Boolean);
+  box.replaceChildren(...(groups.length ? groups : [h("p", { class: "pt-3 text-sm text-muted" }, tr("Nenhum filtro com esse nome."))]));
+  box.scrollTop = scroll;
+  if (focused) [...box.querySelectorAll("[data-key]")].find((x) => x.dataset.key === focused)?.focus();
+}
+function closeFilters() {
+  $("filter-panel").hidden = true;
+  $("filter-button").setAttribute("aria-expanded", "false");
 }
 
 // ---------- Áudios (agrupados por File e dia, sempre abertos) ----------
@@ -316,37 +408,41 @@ function dayHeading(day) {
   const species = new Set(files.flatMap((f) => f.species.map((s) => s.sci)));
   const [y, m, d] = day.split("-").map(Number);
   return h("h3", { class: "border-b border-line px-4 pb-1.5 pt-4 text-[16px] font-bold first-letter:uppercase", "data-day": day },
-    new Date(y, m - 1, d).toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
-    h("span", { class: "ml-2.5 text-sm font-normal text-muted" }, `${plural(files.length, "áudio", "áudios")}, ${plural(species.size, "espécie", "espécies")}`));
+    new Date(y, m - 1, d).toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+    h("span", { class: "ml-2.5 text-sm font-normal text-muted" }, `${plural(files.length, tr("áudio"), tr("áudios"))}, ${plural(species.size, tr("espécie"), tr("espécies"))}`));
 }
 
 function audio({ file, species }) {
   const at = recordedAt(file);
-  return h("article", { class: "scroll-mt-9 gap-x-3 border-b border-line md:grid md:grid-cols-[132px_minmax(0,1fr)]", "data-audio": "" },
+  return h("article", { class: "scroll-mt-9 gap-x-3 border-b border-line md:grid md:grid-cols-[116px_minmax(0,1fr)]", "data-audio": "" },
     h("header", { class: "flex min-w-0 items-baseline gap-2.5 px-4 pt-2 md:block md:pr-0", "data-tip": file },
-      h("h4", { class: "truncate text-lg font-bold leading-tight" }, at ? at.time : baseName(file)), at && h("p", { class: "truncate text-xs text-muted" }, baseName(file).replace(/\.\w+$/, ""))),
+      h("h4", { class: "truncate text-lg font-bold leading-tight" }, at ? at.time : mark(baseName(file), state.term)), at && h("p", { class: "truncate text-xs text-muted" }, mark(baseName(file).replace(/\.\w+$/, ""), state.term))),
     h("div", { class: "divide-y divide-faint" }, species.map((s) => row(s))));
 }
 
 function row(s) {
-  const photo = roundPhoto(s.sci);
-  const names = h("span", { class: "min-w-0" }), cells = ["salve", "iucn", "trend"].map(() => h("span", { class: "flex justify-center text-center" }));
+  const photo = roundPhoto(s.sci), real = api.isSpecies(s.sci);
+  const names = h("span", { class: "min-w-0" }), cells = STATUS.map(() => h("span", { class: "flex flex-col items-center gap-0.5 self-start pt-1 text-center" }));
+  const extra = [tr("Ameaças"), tr("Ações")].map((label) => ({ label, el: h("span", { class: "col-start-2 -col-end-1 min-w-0 text-xs xl:col-auto xl:self-start xl:pt-1" }) }));
   const el = h("button", {
     type: "button", "data-sci": s.sci, "aria-current": s.sci === state.selected ? "true" : null, "aria-haspopup": "dialog",
-    class: `${isRow} grid w-full grid-cols-[48px_minmax(0,1fr)_40px_28px_28px_28px] items-center gap-x-2.5 px-4 py-1.5 text-left hover:bg-faint aria-[current=true]:bg-blue-pick md:grid-cols-[48px_minmax(0,1fr)_minmax(70px,.45fr)_44px_44px_44px_64px] md:gap-x-3 md:pl-0`,
+    class: `${isRow} grid w-full grid-cols-[64px_minmax(0,1fr)_48px_32px_32px] items-center gap-x-2.5 gap-y-1 px-4 py-2 text-left hover:bg-faint aria-[current=true]:bg-blue-pick md:grid-cols-[64px_minmax(0,1fr)_76px_60px_60px] md:gap-x-3 md:pl-0 xl:grid-cols-[64px_minmax(0,1.15fr)_76px_60px_60px_minmax(0,1fr)_minmax(0,1.1fr)]`,
     onclick: () => { select(s.sci); openSpecies(s.sci); },
   }, photo.el, names,
-    minuteTrack(s.hits, state.end, "max-md:order-1 max-md:col-span-full max-md:mt-1.5 group-hover/hit:bg-white group-aria-[current=true]/hit:bg-white"),
-    h("span", { class: "text-center font-semibold" }, pct(s.max)), cells);
+    h("span", { class: "self-start pt-1.5 text-center font-semibold" }, pct(s.max), minuteTrack(s.hits, state.end, "mt-1.5 group-hover/hit:bg-white group-aria-[current=true]/hit:bg-white")),
+    cells, real && extra.map((x) => x.el));
   const view = { el, photo, paint() {
-    const t = taxonOf(s.sci), real = api.isSpecies(s.sci);
+    const t = taxonOf(s.sci), hl = (text) => mark(text, state.term);
     photo.paint();
     names.replaceChildren(...[
-      real && (t.order ? h("span", { class: "block truncate text-xs text-muted" }, [t.id && t.order, t.family].filter(Boolean).join(" · ") || UNPLACED) : skeleton("mb-0.5 h-3 w-32")),
-      h("span", { class: "block truncate font-semibold" }, commonName(s)), h("i", { class: "block truncate text-sm text-muted" }, s.sci)].filter(Boolean));
-    cells[0].replaceChildren(badge("salve", s.sci));
-    cells[1].replaceChildren(badge("iucn", s.sci));
-    cells[2].replaceChildren(trend(s.sci));
+      real && (t.order ? h("span", { class: "block text-xs text-muted" }, hl([t.id && t.order, t.family].filter(Boolean).join(" · ") || tr(UNPLACED))) : skeleton("mb-0.5 h-3 w-32")),
+      h("span", { class: "line-clamp-2 font-semibold" }, hl(commonName(s))), h("i", { class: "block truncate text-sm text-muted" }, hl(s.sci))].filter(Boolean));
+    if (!real) return;
+    STATUS.forEach((source, i) => cells[i].replaceChildren(badge(source, s.sci), trend(source, s.sci)));
+    const threats = threatsOf(s.sci), actions = actionsOf(s.sci);
+    paintExtra(extra[0], threats.list.length && [[null, threats.list.map((x) => tr(x.group))]], threats.waiting, threats.list.map((x) => `${tr(x.group)} (${x.sources.join(tr(" e "))})`).join("; "));
+    const lines = [[tr("Necessárias"), actions.needed], [tr("Existentes"), actions.existing]].filter(([, l]) => l.length);
+    paintExtra(extra[1], lines.length && lines, actions.waiting, lines.map(([k, l]) => `${k}: ${l.join(", ")}`).join(". "));
   } };
   view.paint();
   if (!rows.has(s.sci)) rows.set(s.sci, []);
@@ -354,6 +450,13 @@ function row(s) {
   el.view = view;
   if (api.isSpecies(s.sci)) watcher.observe(el);
   return el;
+}
+
+function paintExtra({ el, label }, lines, waiting, tip) {
+  el.classList.toggle("max-xl:hidden", !lines);
+  if (lines) el.setAttribute("data-tip", tip); else el.removeAttribute("data-tip");
+  el.replaceChildren(...(lines ? [h("span", { class: "line-clamp-4" }, h("b", { class: "xl:hidden" }, `${label}: `), lines.map(([k, l], i) => [i > 0 && " ", k && h("b", { class: "font-semibold" }, `${k}: `), l.join(", "), i < lines.length - 1 && "."]))]
+    : [waiting ? skeleton("h-3 w-4/5") : h("span", { class: "text-muted" }, tr("Sem registro"))]));
 }
 
 function goToHour(day, hour) {
@@ -394,19 +497,18 @@ function openSpecies(sci) {
 async function report(button, only) {
   const label = button.textContent;
   button.disabled = true;
-  button.textContent = "Gerando PDF…";
+  button.textContent = tr("Gerando PDF…");
   try {
     const { createReport } = await import("./report.js");
-    const term = $("search").value.trim();
     await createReport({
-      files: state.files, species: state.species, source: state.source, only,
-      filters: [`Confidence mínima ${$("confidence-value").textContent}`, term && `busca "${term}"`, state.taxon && `táxon ${state.taxon.name}`,
-        state.status && `${SOURCES[state.status.source]}: ${CATEGORIES[state.status.code]}`].filter(Boolean),
+      files: state.files, species: state.species, source: tr(state.source), only,
+      filters: [`${tr("Confidence mínima")}: ${$("confidence-value").textContent}`, 
+        ...Object.keys(GROUPS).filter((g) => state.filters[g].size).map((g) => `${tr(GROUPS[g])}: ${[...state.filters[g]].map((v) => labelOf(g, v)).join(", ")}`)].filter(Boolean),
     });
     button.textContent = label;
   } catch (e) {
     console.error(e);
-    button.textContent = "Falha ao gerar, tentar de novo";
+    button.textContent = tr("Falha ao gerar, tentar de novo");
   }
   button.disabled = false;
 }
@@ -418,13 +520,57 @@ let summaryTimer;
 function changed(names) {
   for (const n of names) for (const v of rows.get(n) || []) v.paint();
   repaint(names);
-  summaryTimer ??= setTimeout(() => { summaryTimer = null; if (state.raw.length) { renderConservation(); renderTaxa(); } }, 250);
+  dropTips();
+  summaryTimer ??= setTimeout(() => { summaryTimer = null; if (state.raw.length) { renderConservation(); renderTaxa(); renderFilterPanel(); } }, 250);
 }
 
 let frame;
 const queueUpdate = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(update); };
 $("confidence").addEventListener("input", queueUpdate);
-$("search").addEventListener("input", queueUpdate);
+/** Digitar mostra o que combina na árvore e destaca o termo nas linhas; escolher uma sugestão filtra a página. */
+function typed() {
+  state.term = $("taxa-search").value.trim();
+  if (!state.raw.length) return;
+  renderTaxa();
+  for (const views of rows.values()) for (const v of views) v.paint();
+}
+$("taxa-search").addEventListener("input", typed);
+combo($("taxa-search"), suggest, (o) => { state.term = o.value; if (o.group === "audio") $("taxa-search").value = ""; clearFilters([...RANKS, "audio"]); state.filters[o.group].add(o.value); update(); });
+for (const [code, [name, flag]] of Object.entries(LANGS)) $("lang").append(h("button", {
+  type: "button", lang: code, "data-lang": code, "data-tip": name, "aria-label": name, "aria-pressed": String(code === getLang()),
+  class: "flex h-full items-center gap-1.5 rounded-sm px-2 text-xs font-semibold text-muted hover:bg-faint aria-pressed:bg-faint aria-pressed:text-ink aria-pressed:shadow-[inset_0_0_0_1px_#8b949e]",
+}, h("img", { src: `flags/${flag}.png`, alt: "", class: "w-[18px] rounded-[2px]" }), code.toUpperCase()));
+$("lang").addEventListener("click", (e) => {
+  const picked = e.target.closest("[data-lang]")?.dataset.lang;
+  if (!picked || picked === getLang()) return;
+  setLang(picked);
+  for (const b of $("lang").children) b.setAttribute("aria-pressed", String(b.dataset.lang === picked));
+  forgetDates();
+  translatePage();
+  closeFilters();
+  $("filter-panel").replaceChildren();
+  $("modal").replaceChildren();
+  $("filter-button").textContent = tr("Filtros");
+  fail("");
+  if (!state.raw.length) return welcome();
+  $("source").textContent = tr(state.source);
+  update();
+});
+$("example").addEventListener("click", example);
+$("tour").addEventListener("click", async () => {
+  if (!state.raw.length) await example();
+  (await import("./tour.js")).startTour();
+});
+$("filter-button").addEventListener("click", () => {
+  if (!$("filter-panel").hidden) return closeFilters();
+  if (!state.raw.length) return;
+  $("filter-panel").hidden = false;
+  $("filter-button").setAttribute("aria-expanded", "true");
+  renderFilterPanel();
+  $("filter-panel").querySelector("input").focus();
+});
+addEventListener("pointerdown", (e) => { if (!e.target.closest("#filter-panel, #filter-button")) closeFilters(); });
+$("filter-panel").addEventListener("keydown", (e) => { if (e.key === "Escape") { closeFilters(); $("filter-button").focus(); } });
 $("report").addEventListener("click", (e) => report(e.currentTarget));
 $("file").addEventListener("change", async (e) => { await openFiles(e.target.files); e.target.value = ""; });
 $("modal").addEventListener("click", (e) => { if (e.target === $("modal")) $("modal").close(); });
@@ -433,24 +579,23 @@ addEventListener("dragover", (e) => { e.preventDefault(); dragging(true); });
 addEventListener("dragleave", (e) => { if (!e.relatedTarget) dragging(false); });
 addEventListener("drop", (e) => { e.preventDefault(); dragging(false); openFiles(e.dataTransfer.files); });
 
-const tip = $("tip");
-function showTip(e) {
-  const el = e.target.closest?.("[data-tip]");
-  tip.hidden = !el;
-  if (!el) return;
-  (el.closest("dialog") || document.body).append(tip); // o modal fica acima da página
-  tip.textContent = el.getAttribute("data-tip");
-  const r = el.getBoundingClientRect(), t = tip.getBoundingClientRect();
-  tip.style.left = `${Math.max(4, Math.min(innerWidth - t.width - 4, r.left + r.width / 2 - t.width / 2))}px`;
-  tip.style.top = `${r.top - t.height - 6 < 0 ? r.bottom + 6 : r.top - t.height - 6}px`;
-}
-addEventListener("pointerover", showTip);
-addEventListener("focusin", showTip);
-addEventListener("scroll", () => { tip.hidden = true; }, true);
+// Dicas de tudo que tem data-tip, inclusive o que ainda vai ser criado.
+window.tippy?.delegate(document.body, {
+  target: "[data-tip]", theme: "webird", maxWidth: 320, delay: [120, 0], duration: [120, 80], ignoreAttributes: true, allowHTML: false,
+  appendTo: (el) => el.closest("dialog") || document.body, // o modal fica acima da página
+  onShow(tip) {
+    const text = tip.reference.getAttribute("data-tip");
+    if (!text || !tip.reference.isConnected) return false;
+    tip.setContent(text);
+  },
+});
+/** Fecha a dica cujo elemento foi redesenhado. */
+const dropTips = () => { for (const el of document.querySelectorAll("[data-tippy-root]")) if (!el._tippy.reference.isConnected) el._tippy.destroy(); };
 
 sources.start({
   wanted: () => [...new Set([state.selected, ...state.all.map((s) => s.sci)])].filter(Boolean),
   onScreen: () => [...new Set([...onScreen].map((el) => el.dataset.sci))],
   changed,
 });
+translatePage();
 start();

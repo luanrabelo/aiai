@@ -1,5 +1,7 @@
 // Consultas em segundo plano: o que pedir, em que ordem e em que ritmo.
 import * as api from "./api.js";
+import { tr } from "./i18n.js";
+import { inPlace, terms, threatGroup } from "./terms.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let wanted = () => [], onScreen = () => [], changed = () => {};
@@ -48,12 +50,16 @@ const visibleFirst = () => [...new Set([...onScreen(), ...wanted()])];
 
 export const pumps = {
   ncbi: pump(() => batch("ncbi", 100), async (n) => { await api.fetchNcbiBatch(n); pumps.iucn(); }, 500),
-  salve: pump(() => batch("salve", 25), api.fetchSalveBatch, 300),
+  salve: pump(() => batch("salve", 25), async (n) => { await api.fetchSalveBatch(n); pumps.salveInfo(); }, 300),
+  // Tendência, ameaças e ações ficam na ficha, que é lida espécie por espécie.
+  salveInfo: pump(() => missing("salveInfo", visibleFirst()).find((n) => api.peek("salve", n)?.found), async (n) => { await api.fetchSalveInfo(n); }, 250),
   // Espera a taxonomia: se a IUCN não conhece o nome, tenta o nome aceito no NCBI.
   iucn: pump(() => proxy && missing("iucn", visibleFirst()).find((n) => api.peek("ncbi", n) || pumps.ncbi.failed),
     (n) => api.fetchIucn(proxy, n), 800),
   // O iNaturalist pede cerca de 60 consultas por minuto.
   inat: pump(() => missing("inat", visibleFirst())[0], async (n) => { await api.fetchInat(n); pumps.photos(); }, 900),
+  // Ao trocar de idioma, busca só os nomes, muitos por vez.
+  names: pump(() => { const n = visibleFirst().filter(api.lacksName).slice(0, 30); return n.length ? n : null; }, api.fetchNamesBatch, 1500),
   photos: pump(() => batch("photos", 30, onScreen().filter((n) => api.peek("inat", n))), api.fetchPhotosBatch, 1500),
 };
 
@@ -62,7 +68,7 @@ export function start(options) {
   connect();
 }
 export function kick() {
-  pumps.ncbi(); pumps.salve(); pumps.iucn(); pumps.inat(); pumps.photos();
+  pumps.ncbi(); pumps.salve(); pumps.salveInfo(); pumps.iucn(); pumps.inat(); pumps.names(); pumps.photos();
 }
 
 async function connect() {
@@ -76,6 +82,8 @@ export function retry(source) {
   if (source === "iucn") connect();
 }
 
+export const fichaFailed = new Set();
+
 /** loading | paused | failed | offline */
 export function stateOf(source) {
   if (source === "iucn" && proxy === null) return "offline";
@@ -83,12 +91,24 @@ export function stateOf(source) {
   return p.failed ? "failed" : p.paused ? "paused" : "loading";
 }
 
-/** Prioriza o que a ficha aberta precisa. */
-export async function need(name) {
+const reading = {}; // leituras de mapa em andamento, para não baixar a mesma imagem duas vezes
+/** Prioriza o que a ficha aberta precisa; `full` traz também a ficha inteira do SALVE. */
+export async function need(name, full) {
   if (!api.isSpecies(name)) return;
   const tasks = [
     (async () => { if (!api.peek("inat", name)) await api.fetchInat(name); if (!api.peek("photos", name)) await api.fetchPhotosBatch([name]); })(),
-    (async () => { const s = api.peek("salve", name); if (s && !s.found && !s.checked) await api.fetchSalveSynonym(name); })(),
+    (async () => { const s = api.peek("salve", name); if (s && !s.found && !s.checked) { await api.fetchSalveSynonym(name); changed([name]); }
+      if (!s) { await api.fetchSalveBatch([name]); changed([name]); }
+      if (full && api.peek("salve", name).found && !api.peek("salveFicha", name)) {
+        fichaFailed.delete(name);
+        try { await api.fetchSalveFicha(name); } catch { fichaFailed.add(name); changed([name]); }
+      }
+      pumps.salveInfo();
+      if (api.peek("salve", name)?.found && !api.peek("salvePoints", name)) {
+        changed([name]);
+        await (reading[name] ??= api.fetchSalvePoints(name).catch(() => {}).finally(() => { delete reading[name]; }));
+      }
+    })(),
     (async () => {
       const r = api.peek("iucn", name);
       if (proxy && (!r || (r.found && !api.peek("iucnDetails", name)))) await api.fetchIucn(proxy, name);
@@ -102,6 +122,36 @@ export const codeOf = (source, name) => {
   return r ? (r.found ? r.category || "NE" : "none") : null;
 };
 
+/** Tendência populacional informada por cada fonte. */
+export const trendOf = (source, name) => (source === "salve" ? api.peek("salveInfo", name) : api.peek("iucn", name))?.trend || null;
+
+/** Ainda há resposta a caminho para esta espécie? */
+const waitingFor = (name) => {
+  const s = api.peek("salve", name);
+  return (!s && !pumps.salve.failed) || (s?.found && !api.peek("salveInfo", name) && !pumps.salveInfo.failed) || (!api.peek("iucn", name) && proxy !== null && !pumps.iucn.failed);
+};
+/** Ameaças das duas fontes, em grupos: [{ group, sources }] */
+export function threatsOf(name) {
+  const groups = new Map();
+  const add = (group, source) => { if (group) groups.set(group, new Set([...(groups.get(group) || []), source])); };
+  for (const t of api.peek("salveInfo", name)?.threats || []) add(threatGroup(t.split("|").map((p) => /^[\d.]+/.exec(p.trim())?.[0]).filter(Boolean).at(-1)), "SALVE");
+  for (const t of api.peek("iucn", name)?.threats || []) add(typeof t === "string" ? t : threatGroup(t.code), "IUCN");
+  return { list: [...groups].map(([group, s]) => ({ group, sources: [...s] })), waiting: waitingFor(name) };
+}
+/** Ações das duas fontes: o que é necessário e o que já existe. */
+export function actionsOf(name) {
+  const needed = new Set(), existing = new Set();
+  for (const a of api.peek("salveInfo", name)?.actions || []) {
+    const text = a.name.replace("Plano de Ação Nacional (PAN)", "PAN");
+    if (/necess|previst/i.test(a.situation)) needed.add(tr(text));
+    else existing.add(!/conclu/i.test(a.situation) ? tr(text) : text === "PAN" ? tr("PAN (concluído)") : tr("{a} (concluída)", { a: tr(text) }));
+  }
+  const r = api.peek("iucn", name);
+  for (const t of terms("actions", r?.actions)) needed.add(t);
+  for (const t of r?.inPlace || []) existing.add(inPlace(t));
+  return { needed: [...needed], existing: [...existing], waiting: waitingFor(name) };
+}
+
 export const NOISE = "Sons não biológicos", UNPLACED = "Sem registro no NCBI";
 export function taxonOf(sci) {
   if (!api.isSpecies(sci)) return { order: NOISE, species: sci };
@@ -109,4 +159,4 @@ export function taxonOf(sci) {
   if (!t) return { species: sci };
   return t.id ? { ...t, species: sci } : { order: UNPLACED, species: sci };
 }
-export const commonName = (s) => (api.isSpecies(s.sci) ? api.peek("inat", s.sci)?.common || s.common : "Som não biológico");
+export const commonName = (s) => (api.isSpecies(s.sci) ? api.commonOf(s.sci) || s.common : tr("Som não biológico"));

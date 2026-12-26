@@ -1,4 +1,6 @@
 import { iucnEndpoints } from "./config.js";
+import { getLang } from "./i18n.js";
+import { pointsFrom } from "./points.js";
 
 const INAT = "https://api.inaturalist.org/v1";
 const SALVE = "https://salve.icmbio.gov.br/salve-api/public";
@@ -10,12 +12,12 @@ export const isSpecies = (name) => /^[A-Z][a-z-]+ [a-z-]+$/.test(name);
 
 // ---------- Memória: respostas ficam no navegador por uma semana ----------
 
-const PREFIX = "webird2:";
+const PREFIX = "webird4:";
 const memory = new Map();
 const keyOf = (source, name) => `${PREFIX}${source}:${name}`;
 
 try { // limpa respostas de versões anteriores da página
-  for (const k of Object.keys(localStorage)) if (k.startsWith("webird:") && k !== "webird:last") localStorage.removeItem(k);
+  for (const k of Object.keys(localStorage)) if (k.startsWith("webird") && !k.startsWith(PREFIX) && k !== "webird:last") localStorage.removeItem(k);
 } catch {}
 
 export function peek(source, name) {
@@ -44,27 +46,48 @@ async function getJson(url) {
   throw error;
 }
 
-// ---------- iNaturalist: nome em português e fotos ----------
+// ---------- iNaturalist: nome comum e fotos ----------
 
 const licensed = (p) => p && p.license_code && (p.medium_url || p.url);
 
+/** O nome comum muda com o idioma; o resto do registro, não. */
+const withName = (saved, t, lang) => ({ id: t.id, names: { ...saved?.names, [lang]: t.preferred_common_name || null } });
+export const commonOf = (name) => peek("inat", name)?.names?.[getLang()] || null;
+export const lacksName = (name) => { const r = peek("inat", name); return Boolean(r?.id) && !(getLang() in r.names); };
+const inatLocale = (lang) => (lang === "pt" ? "pt-BR" : lang);
+
 export async function fetchInat(name) {
-  const { results } = await getJson(`${INAT}/taxa?q=${encodeURIComponent(name)}&rank=species&per_page=10&locale=pt-BR`);
+  const lang = getLang(); // o da pergunta: pode mudar antes de a resposta chegar
+  const { results } = await getJson(`${INAT}/taxa?q=${encodeURIComponent(name)}&rank=species&per_page=10&locale=${inatLocale(lang)}`);
   const t = results.find((r) => r.name === name) || results.find((r) => r.matched_term === name);
-  return save("inat", name, t ? { id: t.id, common: t.preferred_common_name || null } : { id: null });
+  return save("inat", name, t ? withName(null, t, lang) : { id: null });
+}
+const taxaByName = async (names) => {
+  const lang = getLang();
+  const known = names.filter((n) => peek("inat", n)?.id);
+  const results = known.length ? (await getJson(`${INAT}/taxa/${known.map((n) => peek("inat", n).id).join(",")}?locale=${inatLocale(lang)}`)).results : [];
+  for (const n of known) save("inat", n, withName(peek("inat", n), results.find((r) => r.id === peek("inat", n).id) || { id: peek("inat", n).id }, lang));
+  return results;
+};
+/** Nomes no idioma escolhido, até 30 espécies já conhecidas por consulta. */
+export const fetchNamesBatch = async (names) => { await taxaByName(names); };
+
+/** "(c) Fulano, some rights reserved (CC BY-NC), uploaded by…" vira autor e licença. */
+function creditOf(p) {
+  const full = p.attribution || "";
+  const author = full.replace(/^\(c\)\s*/i, "").split(/,\s*(?:some|no|all) rights reserved/i)[0].trim();
+  return { author: author || null, license: p.license_code === "cc0" ? "CC0" : p.license_code.toUpperCase().replace("CC-", "CC "), credit: full };
 }
 
 /** Até 30 táxons por consulta. Sem licença aberta = direitos reservados: não exibimos. */
 export async function fetchPhotosBatch(names) {
-  const known = names.filter((n) => peek("inat", n)?.id);
-  const results = known.length
-    ? (await getJson(`${INAT}/taxa/${known.map((n) => peek("inat", n).id).join(",")}?locale=pt-BR`)).results : [];
+  const results = await taxaByName(names);
   for (const name of names) {
     const taxon = results.find((r) => r.id === peek("inat", name)?.id);
     save("photos", name, (taxon?.taxon_photos || []).map((p) => p.photo).filter(licensed).map((p) => ({
       src: p.medium_url || p.url.replace("square", "medium"),
       thumb: p.square_url || p.url,
-      credit: p.attribution || "",
+      ...creditOf(p),
       page: `https://www.inaturalist.org/photos/${p.id}`,
     })));
   }
@@ -89,7 +112,13 @@ export async function fetchIucn(endpoint, name) {
   const { details, calls, ...core } = r;
   // Os textos são longos: ficam só na memória para não lotar o navegador.
   if (details) save("iucnDetails", name, details, false);
-  save("iucn", name, core);
+  if (details) {
+    core.threats = details.threats;
+    core.actions = details.actions;
+    core.inPlace = details.inPlace || [];
+  }
+  // Proxy antigo não manda os códigos: não guarda, para completar quando ele for atualizado.
+  save("iucn", name, core, !details || Boolean(details.inPlace));
   return calls;
 }
 
@@ -106,6 +135,7 @@ async function searchSalve(query) {
   if (json.status !== 200) throw new Error(`SALVE respondeu ${json.status}`);
   return (json.data || []).filter((r) => !r.st_excluida).map((r) => ({
     found: true,
+    id: r.id_ficha_publicada || r.id_ficha,
     name: plain(r.nm_cientifico),
     former: plain(r.nm_cientifico_anterior),
     level: r.co_nivel_taxonomico,
@@ -130,6 +160,40 @@ export async function fetchSalveBatch(names) {
 export async function fetchSalveSynonym(name) {
   const row = (await searchSalve(name)).find((r) => r.level === "ESPECIE");
   return save("salve", name, row || { found: false, checked: true });
+}
+
+const section = async (id, name) => {
+  const json = await getJson(`${SALVE}/fichaHtml?idFicha=${encodeURIComponent(id)}&section=${name}`);
+  if (json.status !== 200) throw new Error(`SALVE respondeu ${json.status}`);
+  return Array.isArray(json.data) ? {} : json.data || {};
+};
+const SALVE_TRENDS = [[/declin|diminu|decresc/i, "Decreasing"], [/est[áa]vel/i, "Stable"], [/aument|cresc/i, "Increasing"], [/desconhec/i, "Unknown"]];
+
+/** O que as listas mostram da ficha: tendência, ameaças e ações. */
+function saveSalveInfo(name, { population, threats, conservation }) {
+  save("salveInfo", name, {
+    trend: SALVE_TRENDS.find(([re]) => re.test(population.populationTrend || ""))?.[1] || null,
+    threats: (threats.table || []).map((t) => t.type?.description).filter(Boolean),
+    actions: (conservation.conservationActionsTable || []).map((a) => ({ name: a.name, situation: a.situation || "" })),
+  });
+}
+const readSections = async (id, names) => Object.fromEntries(await Promise.all(names.map(async (n) => [n, await section(id, n)])));
+
+export async function fetchSalveInfo(name) {
+  saveSalveInfo(name, await readSections(peek("salve", name).id, ["population", "threats", "conservation"]));
+}
+/** Pontos do mapa oficial: { records, historic }, ou { none: true } quando não há mapa legível. Só na memória. */
+export async function fetchSalvePoints(name) {
+  const map = (peek("salveFicha", name)?.distribution || await section(peek("salve", name).id, "distribution")).distributionMap;
+  save("salvePoints", name, (map?.image && await pointsFrom(map.image)) || { none: true }, false);
+}
+/** Ficha inteira, para o modal. É longa: fica só na memória. */
+export async function fetchSalveFicha(name) {
+  const { id } = peek("salve", name);
+  const first = await readSections(id, ["header", "distribution", "population", "threats", "conservation"]);
+  const rest = await readSections(id, ["naturalHistory", "uses", "research", "taxonomicClassification", "bibliographicReferences"]);
+  saveSalveInfo(name, first);
+  save("salveFicha", name, { ...first, ...rest }, false);
 }
 
 // ---------- NCBI: taxonomia ----------

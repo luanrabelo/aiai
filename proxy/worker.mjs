@@ -42,7 +42,15 @@ async function upstream(path, env, usage) {
 }
 
 const label = (x) => x?.description?.en || null;
-const labels = (list) => [...new Set((list || []).map(label).filter(Boolean))];
+/** Classificações com o código, que a página usa para traduzir. */
+const coded = (list, extra = () => ({})) => {
+  const seen = new Map();
+  for (const x of list || []) if (x.code != null && !seen.has(x.code)) seen.set(x.code, { code: x.code, name: label(x), ...extra(x) });
+  return [...seen.values()];
+};
+const SUPPLEMENTARY = ["movement_patterns", "congregatory", "estimated_extent_of_occurence", "estimated_area_of_occupancy", "number_of_locations",
+  "no_of_subpopulations", "no_of_individuals_in_largest_subpopulation", "population_severely_fragmented", "population_continuing_decline", "extreme_fluctuations",
+  "past_reduction_or_increase", "past_percent_change", "ongoing_reduction_or_increase", "ongoing_percent_change", "future_reduction_or_increase", "future_percent_change"];
 
 async function species(genus, epithet, env, usage) {
   const data = await upstream(`/taxa/scientific_name?genus_name=${genus}&species_name=${epithet}`, env, usage);
@@ -63,18 +71,29 @@ async function species(genus, epithet, env, usage) {
       populationSize: extra.population_size || null,
       generationLength: extra.generational_length || null,
       elevation: [extra.lower_elevation_limit ?? null, extra.upper_elevation_limit ?? null],
-      realms: labels(a.biogeographical_realms),
-      systems: labels(a.systems),
-      habitats: labels(a.habitats),
-      threats: labels(a.threats),
-      actions: labels(a.conservation_actions),
-      uses: labels(a.use_and_trade),
+      assessed: a.assessment_date || null,
+      extra: Object.fromEntries(SUPPLEMENTARY.filter((k) => extra[k] != null).map((k) => [k, extra[k]])),
+      realms: coded(a.biogeographical_realms),
+      systems: coded(a.systems),
+      habitats: coded(a.habitats, (x) => ({ suitability: x.suitability, major: x.majorImportance === "Yes" })),
+      threats: coded(a.threats, (x) => ({ timing: x.timing, score: x.score })),
+      stresses: coded(a.stresses),
+      actions: coded(a.conservation_actions),
+      researches: coded(a.researches),
+      inPlace: (extra.conservation_actions_in_place || []).flatMap((g) => g.actions).filter((x) => /^Yes/.test(x.value)).map((x) => x.name),
+      uses: coded(a.use_and_trade),
+      authority: a.taxon?.authority || null,
+      synonyms: [...new Set((a.taxon?.synonyms || []).map((s) => s.name).filter(Boolean))],
+      credits: (a.credits || []).map((c) => ({ type: c.credit_type_name, name: c.full })),
+      history: (data.assessments || []).filter((x) => x.scopes?.some((s) => s.code === "1")).map((x) => ({ year: x.year_published, category: x.red_list_category_code, url: x.url })),
+      references: (a.references || []).map((r) => r.citation).filter(Boolean),
       countries: (a.locations || []).map((l) => ({
         code: l.code, name: label(l), origin: l.origin, presence: l.presence, seasonality: l.seasonality,
       })),
       texts: {
         rationale: docs.rationale, range: docs.range, population: docs.population, habitats: docs.habitats,
         threats: docs.threats, measures: docs.measures, use: docs.use_trade,
+        trend: docs.trend_justification, taxonomy: docs.taxonomic_notes, identification: extra.identification_information,
       },
     },
   };

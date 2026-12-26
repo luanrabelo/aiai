@@ -1,4 +1,5 @@
 // Leitura de CSV do BirdNET (vírgula, ponto e vírgula ou tab; aspas; BOM).
+import { tr } from "./i18n.js";
 
 function parseRows(text) {
   text = text.replace(/^\uFEFF/, "");
@@ -31,7 +32,7 @@ export function parseBirdnet(text, fallbackFile) {
   const [start, end, sci, common, conf, file] =
     ["start (s)", "end (s)", "scientific name", "common name", "confidence", "file"].map(col);
   if (sci < 0 || conf < 0) {
-    throw new Error("não parece um CSV do BirdNET: faltam as colunas “Scientific name” e “Confidence”");
+    throw new Error(tr("O arquivo não parece ser do BirdNET. Colunas não encontradas: {cols}", { cols: [sci < 0 && "Scientific name", conf < 0 && "Confidence"].filter(Boolean).join(", ") }));
   }
   return rows
     .map((r) => ({
