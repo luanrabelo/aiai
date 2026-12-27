@@ -160,3 +160,44 @@ export function taxonOf(sci) {
   return t.id ? { ...t, species: sci } : { order: UNPLACED, species: sci };
 }
 export const commonName = (s) => (api.isSpecies(s.sci) ? api.commonOf(s.sci) || s.common : tr("Som não biológico"));
+
+let portuguese = {}, table; // data/names-pt.json: espécies do BirdNET com nome em português
+/** Nome comum em português, seja qual for o idioma da página; sem nenhum, o do CSV. */
+export function portugueseName(s) {
+  if (!api.isSpecies(s.sci)) return tr("Som não biológico");
+  const name = api.commonOf(s.sci, "pt") || portuguese[s.sci] || api.peek("salve", s.sci)?.common || s.common || s.sci;
+  return name[0].toUpperCase() + name.slice(1);
+}
+/** Carrega a tabela de nomes e pergunta ao iNaturalist só pelo que não estiver nela. */
+export async function loadPortugueseNames(species) {
+  portuguese = await (table ??= fetch("data/names-pt.json").then((r) => r.json()).catch(() => { table = null; return {}; }));
+  const lacking = [...new Set(species.map((s) => s.sci))].filter((n) => api.isSpecies(n) && !(n in portuguese) && !api.commonOf(n, "pt"));
+  const known = lacking.filter((n) => api.lacksName(n, "pt")).slice(0, 30);
+  if (known.length) await api.fetchNamesBatch(known, "pt").catch(() => {});
+  for (const n of lacking.filter((x) => !api.peek("inat", x)).slice(0, 15)) { // o iNaturalist limita as consultas por minuto
+    try { await api.fetchInat(n, "pt"); } catch { break; }
+  }
+}
+
+const RANK_NAMES = { kingdom: "Reino", phylum: "Filo", class: "Classe", order: "Ordem", family: "Família", genus: "Gênero", species: "Espécie" };
+const textOf = (html) => new DOMParser().parseFromString(html || "", "text/html").body.textContent.replace(/\s+/g, " ").trim();
+/** Classificação em cada fonte, do reino à espécie: [{ rank, title, ncbi, salve, iucn, differs }] */
+export function taxonomyOf(sci) {
+  const ncbi = api.peek("ncbi", sci), ficha = api.peek("salveFicha", sci), iucn = api.peek("iucn", sci), details = api.peek("iucnDetails", sci);
+  const tree = Object.fromEntries((ficha?.taxonomicClassification?.tree || []).map((x) => [x.name, textOf(x.value)]));
+  const title = (v) => v && v[0].toUpperCase() + v.slice(1).toLowerCase(); // a IUCN escreve em maiúsculas
+  const rows = Object.entries(RANK_NAMES).map(([rank, name]) => {
+    const row = {
+      rank, title: name,
+      ncbi: (ncbi?.id && (rank === "species" ? ncbi.name : ncbi[rank])) || "",
+      salve: tree[name] || (rank === "species" && api.peek("salve", sci)?.name) || "",
+      iucn: (rank === "species" ? iucn?.name : title(details?.taxonomy?.[rank]) || (rank === "genus" && iucn?.name?.split(" ")[0])) || "",
+    };
+    // Metazoa (NCBI) e Animalia são o mesmo reino.
+    const names = new Set([row.ncbi, row.salve, row.iucn].filter(Boolean).map((v) => (v === "Metazoa" ? "Animalia" : v)));
+    return { ...row, differs: names.size > 1 };
+  });
+  const salveAuthor = textOf(ficha?.header?.cientificName).replace(tree["Espécie"] || api.peek("salve", sci)?.name || "", "").trim();
+  if (salveAuthor || details?.authority) rows.push({ rank: "authority", title: "Autoria do nome", ncbi: "", salve: salveAuthor, iucn: details?.authority || "", differs: false });
+  return rows;
+}

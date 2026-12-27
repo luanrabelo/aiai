@@ -17,7 +17,7 @@ const memory = new Map();
 const keyOf = (source, name) => `${PREFIX}${source}:${name}`;
 
 try { // limpa respostas de versões anteriores da página
-  for (const k of Object.keys(localStorage)) if (k.startsWith("webird") && !k.startsWith(PREFIX) && k !== "webird:last") localStorage.removeItem(k);
+  for (const k of Object.keys(localStorage)) if (k.startsWith("webird") && !k.startsWith(PREFIX) && !k.startsWith("webird:")) localStorage.removeItem(k);
 } catch {}
 
 export function peek(source, name) {
@@ -25,7 +25,8 @@ export function peek(source, name) {
   if (!memory.has(key)) {
     try {
       const saved = JSON.parse(localStorage.getItem(key));
-      if (saved && Date.now() - saved.at < WEEK) memory.set(key, saved.value);
+      // "Sem ficha" no SALVE é perguntado de novo a cada visita: pode ter sido uma falha momentânea.
+      if (saved && Date.now() - saved.at < WEEK && (source !== "salve" || saved.value.found)) memory.set(key, saved.value);
     } catch {}
   }
   return memory.get(key);
@@ -52,25 +53,23 @@ const licensed = (p) => p && p.license_code && (p.medium_url || p.url);
 
 /** O nome comum muda com o idioma; o resto do registro, não. */
 const withName = (saved, t, lang) => ({ id: t.id, names: { ...saved?.names, [lang]: t.preferred_common_name || null } });
-export const commonOf = (name) => peek("inat", name)?.names?.[getLang()] || null;
-export const lacksName = (name) => { const r = peek("inat", name); return Boolean(r?.id) && !(getLang() in r.names); };
+export const commonOf = (name, lang = getLang()) => peek("inat", name)?.names?.[lang] || null;
+export const lacksName = (name, lang) => { const r = peek("inat", name); return Boolean(r?.id) && !((typeof lang === "string" ? lang : getLang()) in r.names); };
 const inatLocale = (lang) => (lang === "pt" ? "pt-BR" : lang);
 
-export async function fetchInat(name) {
-  const lang = getLang(); // o da pergunta: pode mudar antes de a resposta chegar
+export async function fetchInat(name, lang = getLang()) { // o da pergunta: pode mudar antes de a resposta chegar
   const { results } = await getJson(`${INAT}/taxa?q=${encodeURIComponent(name)}&rank=species&per_page=10&locale=${inatLocale(lang)}`);
   const t = results.find((r) => r.name === name) || results.find((r) => r.matched_term === name);
   return save("inat", name, t ? withName(null, t, lang) : { id: null });
 }
-const taxaByName = async (names) => {
-  const lang = getLang();
+const taxaByName = async (names, lang = getLang()) => {
   const known = names.filter((n) => peek("inat", n)?.id);
   const results = known.length ? (await getJson(`${INAT}/taxa/${known.map((n) => peek("inat", n).id).join(",")}?locale=${inatLocale(lang)}`)).results : [];
   for (const n of known) save("inat", n, withName(peek("inat", n), results.find((r) => r.id === peek("inat", n).id) || { id: peek("inat", n).id }, lang));
   return results;
 };
 /** Nomes no idioma escolhido, até 30 espécies já conhecidas por consulta. */
-export const fetchNamesBatch = async (names) => { await taxaByName(names); };
+export const fetchNamesBatch = async (names, lang) => { await taxaByName(names, lang); };
 
 /** "(c) Fulano, some rights reserved (CC BY-NC), uploaded by…" vira autor e licença. */
 function creditOf(p) {
@@ -138,6 +137,7 @@ async function searchSalve(query) {
     id: r.id_ficha_publicada || r.id_ficha,
     name: plain(r.nm_cientifico),
     former: plain(r.nm_cientifico_anterior),
+    common: (r.no_comum || "").split(/[,;]/)[0].trim(),
     level: r.co_nivel_taxonomico,
     category: r.cd_categoria_final || null,
     criteria: r.ds_criterio_aval_iucn_final || null,
@@ -150,7 +150,11 @@ async function searchSalve(query) {
 
 /** Vários nomes por consulta, separados por vírgula. */
 export async function fetchSalveBatch(names) {
-  const rows = await searchSalve(names.join(","));
+  let rows = await searchSalve(names.join(","));
+  if (!rows.length) { // o SALVE às vezes responde vazio: confirma antes de concluir que não há ficha
+    await new Promise((r) => setTimeout(r, 1500));
+    rows = await searchSalve(names.join(","));
+  }
   for (const name of names) {
     save("salve", name, rows.find((r) => r.name === name) || rows.find((r) => r.former === name) || { found: false });
   }
@@ -234,4 +238,10 @@ export async function fetchNcbiBatch(names) {
     }
   }
   for (const n of names) save("ncbi", n, found.get(n) || { id: null });
+}
+
+/** Troca as respostas em memória pelas do exemplo, ou por nenhuma (dados do usuário). */
+export function useSnapshot(snapshot = {}) {
+  memory.clear();
+  for (const [key, value] of Object.entries(snapshot)) memory.set(key, value);
 }

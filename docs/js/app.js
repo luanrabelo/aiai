@@ -5,6 +5,7 @@ import * as api from "./api.js";
 import * as sources from "./sources.js";
 import { actionsOf, codeOf, commonName, taxonOf, threatsOf, trendOf, NOISE, UNPLACED } from "./sources.js";
 import { combo, includes, mark } from "./ui.js";
+import { openExport, refreshExport } from "./export.js";
 import { badge, minuteTrack, openModal, renderDetail, repaint, roundPhoto, trend } from "./species.js";
 
 const $ = (id) => document.getElementById(id);
@@ -94,7 +95,7 @@ function show(list) {
   clearFilters();
   closeFilters();
   $("taxa-search").value = state.term = "";
-  $("report").disabled = false;
+  $("report").disabled = $("export").disabled = false;
   $("source").textContent = tr(state.source);
   update();
   return true;
@@ -106,7 +107,9 @@ function fail(message) {
 
 async function openFiles(files) {
   const list = await Promise.all([...files].map(async (f) => ({ name: f.name, text: await f.text() })));
-  if (!list.length || !show(list)) return;
+  if (!list.length) return;
+  api.useSnapshot();
+  if (!show(list)) return;
   // Reabre sozinho na próxima visita; se não couber, apenas não guarda.
   try { localStorage.setItem("webird:last", JSON.stringify(list)); } catch { localStorage.removeItem("webird:last"); }
 }
@@ -117,14 +120,18 @@ async function start() {
     const last = JSON.parse(localStorage.getItem("webird:last"));
     if (last && show(last)) return;
   } catch {}
-  welcome();
+  await example().catch(welcome);
 }
 async function example() {
-  const { exampleCsv } = await import("./example.js");
+  const [{ exampleCsv }, snapshot] = await Promise.all([
+    import("./example.js"),
+    fetch("data/example.json").then((r) => r.json()).catch(() => ({})), // sem ele, consulta as fontes ao vivo
+  ]);
+  api.useSnapshot(snapshot);
   show([{ name: "Dados fictícios de exemplo", text: exampleCsv() }]);
 }
 
-/** Primeira visita: ainda sem dados. */
+/** Sem dados: só aparece se o exemplo não puder ser carregado. */
 function welcome() {
   for (const id of ["taxa", "activity", "conservation", "detail"]) $(id).replaceChildren();
   $("taxa-note").textContent = tr("Aparece quando você abrir um CSV");
@@ -189,6 +196,8 @@ function summarize(detections) {
 // ---------- Mapa de horários ----------
 
 function renderActivity() {
+  $("total-hits").textContent = num(state.total);
+  $("counts").textContent = [plural(state.files.length, "áudio", "áudios"), plural(state.species.filter((s) => api.isSpecies(s.sci)).length, "espécie", "espécies")].join(" · ");
   const days = new Map(), hours = Array(24).fill(0);
   for (const { file, species } of state.files) {
     const at = recordedAt(file);
@@ -343,6 +352,7 @@ function renderFilters() {
   const chips = active.map(([g, v]) => chip(RANKS.includes(g) || ["threat", "audio"].includes(g) ? tr(v) : `${tr(GROUPS[g])}: ${labelOf(g, v)}`, () => state.filters[g].delete(v)));
   $("filters").hidden = !chips.length;
   $("filters").replaceChildren(tr("Filtrando por"), ...chips, ...(chips.length > 1 ? [textButton(tr("Limpar todos"), () => { clearFilters(); update(); })] : []));
+  $("filter-button").dataset.active = String(active.length > 0);
   $("filter-button").textContent = active.length ? `${tr("Filtros")} (${active.length})` : tr("Filtros");
 }
 
@@ -466,16 +476,12 @@ function goToHour(day, hour) {
   $("audios").querySelectorAll("[data-audio]")[i].scrollIntoView({ block: "start" });
 }
 
-// Só as linhas visíveis trocam de foto e têm prioridade nas consultas.
+// Só as linhas visíveis têm prioridade nas consultas.
 const onScreen = new Set();
 const watcher = new IntersectionObserver((entries) => {
   for (const e of entries) onScreen[e.isIntersecting ? "add" : "delete"](e.target);
   sources.kick();
 }, { rootMargin: "100px" });
-setInterval(() => {
-  if (document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  for (const el of onScreen) el.view.photo.next();
-}, 3000);
 
 // ---------- Espécie escolhida ----------
 
@@ -491,18 +497,18 @@ function select(sci) {
 }
 
 function openSpecies(sci) {
-  openModal(state.species.find((s) => s.sci === sci), { files: state.files, end: state.end, report: (s, button) => report(button, s.sci) });
+  openModal(state.species.find((s) => s.sci === sci), { files: state.files, end: state.end, report: (s, button, area) => report(button, s.sci, area) });
 }
 
-async function report(button, only) {
+async function report(button, only, area) {
   const label = button.textContent;
   button.disabled = true;
   button.textContent = tr("Gerando PDF…");
   try {
     const { createReport } = await import("./report.js");
     await createReport({
-      files: state.files, species: state.species, source: tr(state.source), only,
-      filters: [`${tr("Confidence mínima")}: ${$("confidence-value").textContent}`, 
+      files: state.files, species: state.species, source: tr(state.source), only, area,
+      filters: [`${tr("Confiança mínima")}: ${$("confidence-value").textContent}`, 
         ...Object.keys(GROUPS).filter((g) => state.filters[g].size).map((g) => `${tr(GROUPS[g])}: ${[...state.filters[g]].map((v) => labelOf(g, v)).join(", ")}`)].filter(Boolean),
     });
     button.textContent = label;
@@ -520,6 +526,7 @@ let summaryTimer;
 function changed(names) {
   for (const n of names) for (const v of rows.get(n) || []) v.paint();
   repaint(names);
+  refreshExport();
   dropTips();
   summaryTimer ??= setTimeout(() => { summaryTimer = null; if (state.raw.length) { renderConservation(); renderTaxa(); renderFilterPanel(); } }, 250);
 }
@@ -539,7 +546,7 @@ combo($("taxa-search"), suggest, (o) => { state.term = o.value; if (o.group === 
 for (const [code, [name, flag]] of Object.entries(LANGS)) $("lang").append(h("button", {
   type: "button", lang: code, "data-lang": code, "data-tip": name, "aria-label": name, "aria-pressed": String(code === getLang()),
   class: "flex h-full items-center gap-1.5 rounded-sm px-2 text-xs font-semibold text-muted hover:bg-faint aria-pressed:bg-faint aria-pressed:text-ink aria-pressed:shadow-[inset_0_0_0_1px_#8b949e]",
-}, h("img", { src: `flags/${flag}.png`, alt: "", class: "w-[18px] rounded-[2px]" }), code.toUpperCase()));
+}, h("img", { src: `img/flags/${flag}.png`, alt: "", width: 18 }), code.toUpperCase()));
 $("lang").addEventListener("click", (e) => {
   const picked = e.target.closest("[data-lang]")?.dataset.lang;
   if (!picked || picked === getLang()) return;
@@ -558,6 +565,7 @@ $("lang").addEventListener("click", (e) => {
 });
 $("example").addEventListener("click", example);
 $("tour").addEventListener("click", async () => {
+  savedView = null; layout({ left: true, right: true, charts: true });
   if (!state.raw.length) await example();
   (await import("./tour.js")).startTour();
 });
@@ -572,6 +580,8 @@ $("filter-button").addEventListener("click", () => {
 addEventListener("pointerdown", (e) => { if (!e.target.closest("#filter-panel, #filter-button")) closeFilters(); });
 $("filter-panel").addEventListener("keydown", (e) => { if (e.key === "Escape") { closeFilters(); $("filter-button").focus(); } });
 $("report").addEventListener("click", (e) => report(e.currentTarget));
+$("export").addEventListener("click", () => openExport(state.files));
+$("export-modal").addEventListener("click", (e) => { if (e.target === $("export-modal")) $("export-modal").close(); });
 $("file").addEventListener("change", async (e) => { await openFiles(e.target.files); e.target.value = ""; });
 $("modal").addEventListener("click", (e) => { if (e.target === $("modal")) $("modal").close(); });
 const dragging = (on) => { document.body.style.outline = on ? "4px solid #2370cd" : ""; document.body.style.outlineOffset = "-4px"; };
@@ -599,3 +609,47 @@ sources.start({
 });
 translatePage();
 start();
+
+// ---------- Painéis ----------
+
+/** No celular, a taxonomia começa recolhida. */
+const treeToggle = h("button", { type: "button", id: "tree-toggle", "aria-controls": "taxa", "aria-expanded": "false", "aria-labelledby": "t-taxa", onclick: () => {
+  const open = treeToggle.getAttribute("aria-expanded") !== "true";
+  treeToggle.setAttribute("aria-expanded", String(open));
+  treeToggle.textContent = open ? "⌃" : "⌄";
+} }, "⌄");
+$("t-taxa").parentElement.append(treeToggle);
+
+const PANELS = { left: "without-left", right: "without-right", charts: "compact" }; // classe quando escondido
+let view = { left: true, right: true, charts: false }, savedView = null;
+function layout(next) {
+  view = next;
+  for (const [key, hidden] of Object.entries(PANELS)) {
+    $("workspace").classList.toggle(hidden, !view[key]);
+    $(`view-${key}`).setAttribute("aria-expanded", String(view[key]));
+  }
+  $("view-focus").setAttribute("aria-pressed", String(Boolean(savedView)));
+  const label = $("view-focus").querySelector("span");
+  label.dataset.t = savedView ? "Restaurar" : "Foco";
+  label.textContent = tr(label.dataset.t);
+}
+for (const key of Object.keys(PANELS)) $(`view-${key}`).addEventListener("click", () => {
+  savedView = null;
+  layout({ ...view, [key]: !view[key] });
+});
+$("view-focus").addEventListener("click", () => {
+  const previous = savedView;
+  savedView = previous ? null : view;
+  layout(previous || { left: false, right: false, charts: false });
+});
+layout(view);
+
+// ---------- Logo ampliada ----------
+
+const closeBrand = h("button", { type: "button", onclick: () => brandPreview.close() }, "×");
+const brandPreview = h("dialog", { id: "brand-preview", "aria-label": "weBIRD", onclick: (e) => { if (e.target === brandPreview) brandPreview.close(); } }, closeBrand, $("brand").firstElementChild.cloneNode(true));
+document.body.append(brandPreview);
+$("brand").addEventListener("click", () => {
+  closeBrand.setAttribute("aria-label", tr("Fechar"));
+  brandPreview.showModal();
+});

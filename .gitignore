@@ -4,10 +4,11 @@
 
 # Dados de campo: ficam só no computador
 *.csv
+*.zip
 examples/
 
 # Gerados localmente
 node_modules/
-proxy/.cache/
+.cache/
 .wrangler/
 *.md

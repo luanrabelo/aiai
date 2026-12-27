@@ -1,9 +1,0 @@
-{
-  "name": "webird",
-  "private": true,
-  "scripts": {
-    "dev": "node proxy/dev.mjs",
-    "css": "tailwindcss -i tailwind.css -o docs/style.css --minify"
-  },
-  "devDependencies": { "tailwindcss": "^3.4.0" }
-}

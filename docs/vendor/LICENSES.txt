@@ -123,3 +123,7 @@ THE SOFTWARE.
 ======== Font Awesome Free 7.3.1 (ícone circle-info) ========
 
 Icons: CC BY 4.0 License (https://creativecommons.org/licenses/by/4.0/). Copyright 2026 Fonticons, Inc. https://fontawesome.com/license/free
+
+======== Nomes comuns em português (data/names-pt.json) ========
+
+Nomes do iNaturalist (https://www.inaturalist.org) e, na falta deles, da lista de espécies em português do BirdNET-Analyzer 2.2.0 (https://github.com/birdnet-team/BirdNET-Analyzer), MIT License, Copyright (c) 2024 birdnet-team.

@@ -2,9 +2,9 @@
 import { getLang, locale, tr } from "./i18n.js";
 import { h, category, categoryName, SOURCES, TRENDS, colorOf, shade, num, plural, pct, hh, baseName, recordedAt, seconds, skeleton, link, textButton } from "./util.js";
 import * as api from "./api.js";
-import { codeOf, commonName, fichaFailed, need, retry, stateOf, taxonOf, trendOf } from "./sources.js";
+import { codeOf, commonName, fichaFailed, need, retry, stateOf, taxonOf, taxonomyOf, trendOf } from "./sources.js";
 import { impact, inPlace, term, terms, value } from "./terms.js";
-import { biomesMap, pointsLegend, statesMap, worldMap } from "./maps.js";
+import { biomesMap, countPoints, drawable, newArea, pointsLegend, stateName, statesMap, worldMap } from "./maps.js";
 
 // ---------- Blocos que se redesenham quando o dado chega ----------
 
@@ -67,23 +67,10 @@ const facts = (entries, cls = "grid grid-cols-2 gap-x-4 gap-y-1.5") => h("dl", {
 
 // ---------- Fotos ----------
 
-/** Um relógio só para todas as fotos da página. */
-const ticking = new Set();
-const still = matchMedia("(prefers-reduced-motion: reduce)");
-setInterval(() => {
-  if (document.hidden || still.matches) return;
-  for (const t of ticking) t.el.isConnected ? t.tick() : t.seen && ticking.delete(t);
-}, 3000);
-function every3s(el, tick) {
-  const t = { el, tick, seen: false };
-  ticking.add(t);
-  requestAnimationFrame(() => { t.seen = true; });
-}
-
-/** Foto redonda das listas: troca a cada 3 segundos com transição suave. */
+/** Foto redonda das listas: aparece com transição suave. */
 export function roundPhoto(sci) {
   const el = h("span", { class: "relative block size-16 shrink-0 overflow-hidden rounded-full bg-faint" });
-  let photos, i = 0;
+  let photos;
   const show = (src) => {
     const img = h("img", { alt: "", class: "absolute inset-0 size-full object-cover opacity-0 transition-opacity duration-500" });
     img.onload = () => {
@@ -103,7 +90,7 @@ export function roundPhoto(sci) {
     else el.replaceChildren();
   };
   paint();
-  return { el, paint, next() { if (photos?.length > 1 && !el.matches(":hover")) show(photos[(i = (i + 1) % photos.length)].thumb); } };
+  return { el, paint };
 }
 
 /** Uma ou duas fileiras de miniaturas, sempre preenchendo a largura toda. */
@@ -137,7 +124,6 @@ function carousel(sci, height, fill) {
     const box = h("div", { "data-carousel": sci, class: "flex h-full flex-col" }, h("div", { class: frame }, img, credit,
       photos.length > 1 && [arrow("left-0", tr("Foto anterior"), -1, "‹"), arrow("right-0", tr("Próxima foto"), 1, "›")]),
       photos.length > 1 && thumbRows(thumbs));
-    if (photos.length > 1) every3s(box, () => { if (!box.matches(":hover, :focus-within")) go(current + 1); });
     return box;
   });
 }
@@ -173,13 +159,38 @@ const brazilMaps = (sci) => block("", sci, ["salve", "salvePoints"], () => {
 
 // ---------- Taxonomia, horários e detecções ----------
 
-const lineage = (sci) => block("", sci, ["ncbi"], () => {
-  const t = api.peek("ncbi", sci), title = heading(tr("Taxonomia"), "NCBI");
-  if (!t) return [title, stateOf("ncbi") === "failed" ? h("p", { class: "text-sm text-muted" }, "Falha na consulta.") : h("div", { class: "grid grid-cols-2 gap-3" }, Array.from({ length: 6 }, () => skeleton("h-7 w-full")))];
-  if (!t.id) return [title, h("p", { class: "text-sm text-muted" }, tr("Sem registro com este nome."))];
-  return [title, facts([[tr("Filo"), t.phylum], [tr("Classe"), t.class], [tr("Ordem"), t.order], [tr("Família"), t.family], [tr("Gênero"), t.genus && h("i", {}, t.genus)], [tr("Nome no NCBI"), t.name !== sci && h("i", {}, t.name)]]),
-    h("p", { class: "mt-1.5 text-sm" }, link(`https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?id=${t.id}`, `TaxID ${t.id}`))];
+/** Classificação lado a lado nas três fontes; em negrito, onde elas divergem. */
+const lineages = (sci) => block("", sci, ["ncbi", "salve", "salveFicha", "iucn", "iucnDetails"], () => {
+  const rows = taxonomyOf(sci), t = api.peek("ncbi", sci), some = rows.some((r) => r.differs);
+  const waiting = { ncbi: !t && stateOf("ncbi") === "loading", salve: !api.peek("salve", sci) || (api.peek("salve", sci).found && !api.peek("salveFicha", sci) && !fichaFailed.has(sci)), iucn: !api.peek("iucn", sci) && stateOf("iucn") === "loading" };
+  return [heading(tr("Taxonomia")), h("table", { class: "taxonomy" },
+    h("thead", {}, h("tr", {}, h("td", {}), ["NCBI", "SALVE", "IUCN"].map((x) => h("th", { scope: "col" }, x)))),
+    h("tbody", {}, rows.map((r) => h("tr", { class: r.differs ? "differs" : "" }, h("th", { scope: "row" }, tr(r.title)),
+      ["ncbi", "salve", "iucn"].map((k) => h("td", { class: ["genus", "species"].includes(r.rank) ? "italic" : "" }, r[k] || (waiting[k] ? skeleton("h-3 w-16") : "–"))))))),
+    some && h("p", { class: "mt-1.5 text-xs text-muted" }, tr("Em destaque, os níveis em que as fontes divergem.")),
+    t?.id && h("p", { class: "mt-1.5 text-sm" }, link(`https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?id=${t.id}`, `NCBI TaxID ${t.id}`))];
 });
+
+/** Mapas com escolha de biomas e estados: valem os pontos dentro do que estiver marcado. */
+function areaMaps(s, points, area) {
+  const maps = h("div", { class: "area-maps" }), panel = h("div", { class: "area-panel" }), count = h("p", { class: "text-sm font-semibold", "aria-live": "polite" });
+  const toggle = (kind, name) => { if (!area[kind].delete(name)) area[kind].add(name); draw(); };
+  const group = (kind, title, names, by) => names.length > 0 && h("fieldset", {}, h("legend", {}, tr(title)),
+    h("div", { class: kind }, names.map((n) => h("label", { "data-tip": kind === "states" ? stateName(n) : null }, h("input", { type: "checkbox", checked: area[kind].has(n), "data-area": n, onchange: () => { toggle(kind, n); } }),
+      h("span", { class: "min-w-0 flex-1" }, tr(n)), by && h("span", { class: "text-xs text-muted" }, num(by[kind][n] || 0))))));
+  async function draw() {
+    const [by, biomes, states] = await Promise.all([countPoints(points, area), drawable("biomes", s.biomes), drawable("states", s.states)]).catch(() => [null, [], []]);
+    const focus = panel.contains(document.activeElement) && document.activeElement.dataset.area, any = area.biomes.size + area.states.size > 0;
+    count.textContent = !by ? "" : any ? tr("{a} de {b} registros na área escolhida", { a: num(by.shown), b: num(by.total) }) : plural(by.total, "registro", "registros");
+    panel.replaceChildren(...[h("p", { class: "text-xs text-muted" }, tr("Marque para ver só essas áreas, ou clique no mapa. O relatório PDF segue esta escolha.")), count,
+      any && h("button", { type: "button", class: "area-clear", onclick: () => { area.biomes.clear(); area.states.clear(); draw(); } }, tr("Mostrar tudo")),
+      group("biomes", "Biomas", biomes, by), group("states", "Estados", states, by)].filter(Boolean));
+    if (focus) panel.querySelector(`[data-area="${focus}"]`)?.focus();
+    maps.replaceChildren(biomesMap(s.biomes, true, points, area, toggle), statesMap(s.states, true, points, area, toggle));
+  }
+  draw();
+  return h("div", { class: "area" }, panel, h("div", { class: "flex min-h-0 min-w-0 flex-col" }, maps, pointsLegend(points)));
+}
 
 function hours(s) {
   if (!s.hours.some(Boolean)) return null;
@@ -301,7 +312,12 @@ const iucnFicha = (sci) => block("", sci, ["iucn", "iucnDetails", "salve"], () =
   const r = api.peek("iucn", sci), d = api.peek("iucnDetails", sci), state = stateOf("iucn");
   const title = heading(tr("Ficha da IUCN"), tr("global, textos em inglês"));
   if (r && !r.found) return [title, h("p", { class: "text-muted" }, tr("A IUCN não tem avaliação global com este nome."))];
-  if (!d) return [title, state === "offline" || state === "failed" ? h("p", { class: "text-muted" }, `${tr(PROBLEM[state])}. `, textButton(tr("Tentar de novo"), () => { retry("iucn"); setTimeout(() => need(sci), 1500); })) : paragraphsSkeleton()];
+  if (!d) {
+    if (state !== "offline" && state !== "failed") return [title, paragraphsSkeleton()];
+    return [title, r?.found && statusCard("iucn", sci),
+      h("p", { class:"assessment-note" },tr("Ficha detalhada indisponível.")+" ",
+        textButton(tr("Tentar de novo"), () => { retry("iucn"); setTimeout(() => need(sci,true),1500); }))];
+  }
   const [low, high] = d.elevation, e = d.extra || {}, en = (html) => prose(html, "en");
   const threats = d.threats.map((x) => { const about = [value(x.timing), impact(x.score)].filter(Boolean).join(", "); return term("threats", x) + (about ? `: ${about}` : ""); });
   const credits = (type) => (d.credits || []).filter((c) => c.type === type && c.name).map((c) => c.name).join(", ");
@@ -333,11 +349,11 @@ const iucnFicha = (sci) => block("", sci, ["iucn", "iucnDetails", "salve"], () =
 });
 
 /** Mapas ao lado das fotos, com a mesma altura: Brasil (SALVE) ou, sem ficha, mundo (IUCN). */
-const topMaps = (sci) => block("flex min-h-0 flex-col lg:h-full", sci, ["salve", "salvePoints", "iucn", "iucnDetails"], () => {
+const topMaps = (sci, area) => block("flex min-h-0 flex-col lg:h-full", sci, ["salve", "salvePoints", "iucn", "iucnDetails"], () => {
   const points = api.peek("salvePoints", sci);
   const s = api.peek("salve", sci), r = api.peek("iucn", sci), d = api.peek("iucnDetails", sci);
   const busy = (x) => ["loading", "paused"].includes(stateOf(x));
-  if (s?.found) return [heading(tr("Distribuição no Brasil"), "SALVE/ICMBio"), h("div", { class: "grid min-h-0 flex-1 gap-5 md:grid-cols-2" }, biomesMap(s.biomes, true, points), statesMap(s.states, true, points)), pointsLegend(points)];
+  if (s?.found) return [heading(tr("Distribuição no Brasil"), "SALVE/ICMBio"), areaMaps(s, points, area)];
   if (d?.countries.length) return [heading(tr("Distribuição global"), "IUCN"), h("div", { class: "flex min-h-0 flex-1 flex-col [&>figure]:flex-1" }, worldMap(d.countries, true))];
   if ((!s && busy("salve")) || (!r && busy("iucn")) || (r?.found && !d && busy("iucn"))) return [heading(tr("Distribuição")), skeleton("min-h-64 w-full flex-1")];
   return [heading(tr("Distribuição")), h("p", { class: "text-muted" }, tr("O SALVE e a IUCN não informam a distribuição desta espécie."))];
@@ -345,26 +361,39 @@ const topMaps = (sci) => block("flex min-h-0 flex-col lg:h-full", sci, ["salve",
 
 export function openModal(s, { files, end, report }) {
   const dialog = document.getElementById("modal");
-  const real = api.isSpecies(s.sci);
-  const button = "rounded border border-ink px-3 py-1.5 font-semibold hover:bg-faint";
+  const real = api.isSpecies(s.sci), area = newArea();
+
   // Uma coluna por ficha; sem SALVE, a da IUCN ocupa a largura toda.
   const fichas = real && block("", s.sci, ["salve"], () => {
     const both = api.peek("salve", s.sci)?.found !== false;
     return h("div", { class: `grid items-start gap-x-10 gap-y-8 ${both ? "lg:grid-cols-2" : ""}` }, both && salveFicha(s.sci), iucnFicha(s.sci));
   });
-  dialog.replaceChildren(...[
-    h("header", { class: "sticky top-0 z-10 flex items-start gap-3 border-b border-line bg-white px-5 py-3" },
-      h("div", { class: "min-w-0 flex-1" }, names(s, "text-2xl", "modal-title")),
-      h("button", { type: "button", class: button, onclick: (e) => report(s, e.currentTarget) }, tr("Relatório PDF")),
-      h("button", { type: "button", class: `${button} bg-ink text-white hover:!bg-black`, onclick: () => dialog.close() }, tr("Fechar"))),
-    h("div", { class: "grid gap-8 p-5" },
-      real ? [
-        h("div", { class: "grid gap-6 lg:h-[420px] lg:grid-cols-[minmax(0,1.1fr)_minmax(0,2fr)]", "data-top": "" }, carousel(s.sci, "h-72 lg:h-auto lg:min-h-0 lg:flex-1", true), topMaps(s.sci)),
-        h("div", { class: "grid gap-x-10 gap-y-6 border-y border-line py-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)]" }, statuses(s.sci), lineage(s.sci), hours(s)),
-        fichas,
-      ] : h("p", { class: "text-muted" }, tr("O BirdNET classificou este som como ruído, não como espécie.")),
-      where(s, files, end, "gap-x-10 md:columns-2 lg:columns-3"))]);
+  const recordings = where(s,files,end,"gap-x-10 md:columns-2");
+  const overview = real && h("div",{class:"species-overview"},
+    carousel(s.sci,"h-72 lg:h-auto lg:min-h-0 lg:flex-1",true),
+    h("div",{class:"species-facts"},statuses(s.sci),hours(s),lineages(s.sci)));
+  const pages = real ? [
+    ["Visão geral",overview],["Distribuição",topMaps(s.sci,area)],
+    ["Conservação",fichas],["Áudios",recordings]
+  ] : [["Áudios",h("div",{},h("p",{class:"mb-4 text-muted"},tr("O BirdNET classificou este som como ruído, não como espécie.")),recordings)]];
+  const sections=pages.map(([label,content],i)=>h("section",{id:"species-page-"+i,hidden:i>0,"aria-label":tr(label)},content));
+  const tabs=pages.map(([label],i)=>h("button",{type:"button","aria-controls":sections[i].id,"aria-pressed":String(i===0),onclick:()=>{
+    sections.forEach((section,j)=>{
+      section.hidden=i!==j;
+      tabs[j].setAttribute("aria-pressed",String(i===j));
+    });
+    body.scrollTop=0;
+  }},tr(label)));
+  const body = h("div",{class:"species-body"},sections);
+  dialog.replaceChildren(
+    h("div",{class:"species-head"},
+      h("header",{},
+        h("div",{class:"min-w-0 flex-1"},names(s,"text-2xl","modal-title")),
+        h("button",{type:"button",class:"species-pdf",onclick:e=>report(s,e.currentTarget,area)},tr("Relatório PDF")),
+        h("button",{type:"button",class:"species-close","aria-label":tr("Fechar"),title:tr("Fechar"),onclick:()=>dialog.close()},"×")),
+      real?h("nav",{"aria-label":commonName(s)},tabs):h("div",{})),
+    body);
   if (!dialog.open) dialog.showModal();
-  dialog.scrollTop = 0;
+  body.scrollTop = 0;
   need(s.sci, true);
 }

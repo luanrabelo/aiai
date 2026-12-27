@@ -83,6 +83,7 @@ async function species(genus, epithet, env, usage) {
       inPlace: (extra.conservation_actions_in_place || []).flatMap((g) => g.actions).filter((x) => /^Yes/.test(x.value)).map((x) => x.name),
       uses: coded(a.use_and_trade),
       authority: a.taxon?.authority || null,
+      taxonomy: Object.fromEntries(["kingdom", "phylum", "class", "order", "family", "genus"].map((r) => [r, a.taxon?.[`${r}_name`] || null])),
       synonyms: [...new Set((a.taxon?.synonyms || []).map((s) => s.name).filter(Boolean))],
       credits: (a.credits || []).map((c) => ({ type: c.credit_type_name, name: c.full })),
       history: (data.assessments || []).filter((x) => x.scopes?.some((s) => s.code === "1")).map((x) => ({ year: x.year_published, category: x.red_list_category_code, url: x.url })),
