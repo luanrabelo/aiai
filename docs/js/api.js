@@ -168,7 +168,7 @@ export async function fetchSalveSynonym(name) {
 
 const section = async (id, name) => {
   const json = await getJson(`${SALVE}/fichaHtml?idFicha=${encodeURIComponent(id)}&section=${name}`);
-  if (json.status !== 200) throw new Error(`SALVE respondeu ${json.status}`);
+  if (json.status !== 200) throw Object.assign(new Error(`SALVE respondeu ${json.status}: ${json.msg}`), { badId: /id da ficha/i.test(json.msg) });
   return Array.isArray(json.data) ? {} : json.data || {};
 };
 const SALVE_TRENDS = [[/declin|diminu|decresc/i, "Decreasing"], [/est[áa]vel/i, "Stable"], [/aument|cresc/i, "Increasing"], [/desconhec/i, "Unknown"]];
@@ -181,21 +181,37 @@ function saveSalveInfo(name, { population, threats, conservation }) {
     actions: (conservation.conservationActionsTable || []).map((a) => ({ name: a.name, situation: a.situation || "" })),
   });
 }
+/** O SALVE troca os códigos das fichas de tempos em tempos: se o guardado não vale mais, busca o novo e repete. */
+const renewing = {};
+async function withFicha(name, read) {
+  const { id } = peek("salve", name);
+  try {
+    return await read(id);
+  } catch (e) {
+    if (!e.badId) throw e;
+    if (peek("salve", name).id === id) await (renewing[name] ??= renew(name).finally(() => { delete renewing[name]; }));
+    return read(peek("salve", name).id);
+  }
+}
+async function renew(name) {
+  const saved = peek("salve", name), row = (await searchSalve(saved.name)).find((r) => r.name === saved.name);
+  if (!row) throw new Error("SALVE não devolveu a ficha");
+  save("salve", name, row);
+}
 const readSections = async (id, names) => Object.fromEntries(await Promise.all(names.map(async (n) => [n, await section(id, n)])));
 
 export async function fetchSalveInfo(name) {
-  saveSalveInfo(name, await readSections(peek("salve", name).id, ["population", "threats", "conservation"]));
+  saveSalveInfo(name, await withFicha(name, (id) => readSections(id, ["population", "threats", "conservation"])));
 }
 /** Pontos do mapa oficial: { records, historic }, ou { none: true } quando não há mapa legível. Só na memória. */
 export async function fetchSalvePoints(name) {
-  const map = (peek("salveFicha", name)?.distribution || await section(peek("salve", name).id, "distribution")).distributionMap;
+  const map = (peek("salveFicha", name)?.distribution || await withFicha(name, (id) => section(id, "distribution"))).distributionMap;
   save("salvePoints", name, (map?.image && await pointsFrom(map.image)) || { none: true }, false);
 }
 /** Ficha inteira, para o modal. É longa: fica só na memória. */
 export async function fetchSalveFicha(name) {
-  const { id } = peek("salve", name);
-  const first = await readSections(id, ["header", "distribution", "population", "threats", "conservation"]);
-  const rest = await readSections(id, ["naturalHistory", "uses", "research", "taxonomicClassification", "bibliographicReferences"]);
+  const first = await withFicha(name, (id) => readSections(id, ["header", "distribution", "population", "threats", "conservation"]));
+  const rest = await withFicha(name, (id) => readSections(id, ["naturalHistory", "uses", "research", "taxonomicClassification", "bibliographicReferences"]));
   saveSalveInfo(name, first);
   save("salveFicha", name, { ...first, ...rest }, false);
 }
