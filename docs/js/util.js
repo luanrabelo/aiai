@@ -45,7 +45,19 @@ export const num = (n) => n.toLocaleString(locale());
 export const plural = (n, one, many) => `${num(n)} ${tr(n === 1 ? one : many)}`;
 export const pct = (n) => `${Math.floor(n * 100)}%`;
 export const hh = (i) => `${String(i).padStart(2, "0")}h`;
-export const baseName = (p) => p.split(/[\\/]/).pop();
+let labels = new Map();
+/** Nome do arquivo; quando dois áudios de pastas diferentes têm o mesmo nome, inclui a pasta. */
+export const baseName = (p) => labels.get(p) || p.split(/[\\/]/).pop();
+export function nameAudios(paths) {
+  const parts = (p) => p.split(/[\\/]/).filter(Boolean), tail = (p, n) => parts(p).slice(-n).join("/");
+  labels = new Map();
+  let clash = [...new Set(paths)];
+  for (let n = 1; clash.length; n++) {
+    const count = new Map();
+    for (const p of clash) count.set(tail(p, n), (count.get(tail(p, n)) || 0) + 1);
+    clash = clash.filter((p) => { if (n > 1) labels.set(p, tail(p, n)); return count.get(tail(p, n)) > 1 && parts(p).length > n; });
+  }
+}
 export const seconds = (s) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "?");
 
 /** Data no nome do gravador, ex.: 20231206_105000.WAV */
@@ -54,7 +66,7 @@ export const forgetDates = () => times.clear(); // ao trocar de idioma
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 export function recordedAt(path) {
   if (!times.has(path)) {
-    const m = /(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})\d{2}/.exec(baseName(path));
+    const m = /(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})\d{2}/.exec(path.split(/[\\/]/).pop());
     times.set(path, m && +m[4] < 24 && +m[2] >= 1 && +m[2] <= 12
       ? { day: `${m[1]}-${m[2]}-${m[3]}`, ...(getLang() === "en" // sem ambiguidade entre dia e mês
         ? { label: `${m[3]} ${MONTHS[m[2] - 1]}`, date: `${m[3]} ${MONTHS[m[2] - 1]} ${m[1]}` } : { label: `${m[3]}/${m[2]}`, date: `${m[3]}/${m[2]}/${m[1]}` }), hour: +m[4], time: `${m[4]}:${m[5]}` } : null);

@@ -1,5 +1,5 @@
 import { parseBirdnet, groupByFile } from "./csv.js";
-import { h, category, forgetDates, info, RANK, RAMP, SOURCES, TRENDS, colorOf, shade, num, plural, pct, hh, baseName, recordedAt, skeleton, textButton } from "./util.js";
+import { h, category, forgetDates, info, RANK, RAMP, SOURCES, TRENDS, colorOf, shade, num, plural, pct, hh, baseName, nameAudios, recordedAt, skeleton, textButton } from "./util.js";
 import { LANGS, getLang, locale, setLang, tr, translatePage } from "./i18n.js";
 import * as api from "./api.js";
 import * as sources from "./sources.js";
@@ -11,7 +11,7 @@ import { badge, minuteTrack, openModal, renderDetail, repaint, roundPhoto, trend
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  raw: [], source: "", total: 0, end: 60,
+  sources: [], raw: [], source: "", total: 0, end: 60,
   all: [], visible: [], species: [], files: [],
   selected: null,
   filters: {}, // grupo -> valores marcados
@@ -56,7 +56,7 @@ function swap(box, ...nodes) {
   if (next.innerHTML !== box.innerHTML) box.replaceChildren(...next.childNodes);
 }
 
-/** Desenho da página enquanto o CSV é lido. */
+/** Desenho da página enquanto o exemplo é carregado. */
 function skeletons() {
   $("taxa").replaceChildren(...taxaSkeleton());
   $("activity").replaceChildren(h("h2", { class: "mb-2 font-bold" }, tr("Detecções por dia e hora")), skeleton("h-44 w-full"));
@@ -67,19 +67,26 @@ function skeletons() {
 }
 const taxaSkeleton = () => Array.from({ length: 14 }, (_, i) => h("div", { class: "px-4 py-1.5" }, skeleton(["h-4 w-full", "ml-3 h-4 w-3/4", "ml-6 h-4 w-1/2"][i % 3])));
 
-function show(list) {
-  const detections = [], problems = [];
-  for (const { name, text } of list) {
-    try {
-      const found = parseBirdnet(text, name);
-      if (!found.length) problems.push(`${name}: ${tr("nenhuma detecção encontrada")}`);
-      for (const d of found) detections.push(d);
-    } catch (e) {
-      problems.push(`${name}: ${e.message}`);
+/** Junta os CSVs abertos em state.sources. Linhas repetidas entre arquivos contam uma vez. */
+function show(keepConfidence) {
+  const detections = [], seen = new Set(), owner = new Map(), shared = new Set();
+  let repeated = 0;
+  for (const source of state.sources) {
+    const mine = [];
+    for (const d of source.found) {
+      const key = [d.file, d.start, d.end, d.sci, d.conf].join("|");
+      if (seen.has(key)) { repeated++; continue; }
+      mine.push(key);
+      detections.push(d);
+      if (!owner.has(d.file)) owner.set(d.file, source);
+      else if (owner.get(d.file) !== source) shared.add(d.file);
     }
+    for (const key of mine) seen.add(key);
   }
-  fail(problems.join(". "));
-  if (!detections.length) return false;
+  if (!detections.length) return welcome();
+  $("welcome").hidden = true;
+  $("workspace").hidden = false;
+  nameAudios(detections.map((d) => d.file));
 
   let low = 1, high = 0, end = 0;
   for (const d of detections) {
@@ -87,59 +94,113 @@ function show(list) {
     high = Math.max(high, d.conf);
     if (d.end > end) end = d.end;
   }
-  const slider = $("confidence");
+  const slider = $("confidence"), before = +slider.value;
   slider.min = Math.floor(low * 100) / 100;
-  slider.value = high >= 0.5 ? Math.max(0.5, slider.min) : slider.min;
+  slider.value = keepConfidence ? Math.max(before, slider.min) : high >= 0.5 ? Math.max(0.5, slider.min) : slider.min;
   state.common = new Map(detections.map((d) => [d.sci, d.common]));
-  Object.assign(state, { raw: detections, end: Math.max(end, 1), selected: null, source: list.map((s) => s.name).join(", ") });
+  Object.assign(state, { raw: detections, end: Math.max(end, 1), selected: null, source: state.sources.map((s) => s.name).join(", "), repeated, shared: shared.size });
   clearFilters();
   closeFilters();
   $("taxa-search").value = state.term = "";
   $("report").disabled = $("export").disabled = false;
-  $("source").textContent = tr(state.source);
+  renderSources();
   update();
-  return true;
+}
+/** Um item por CSV aberto, com o botão de retirar. */
+function renderSources() {
+  $("files").hidden = !state.sources.length;
+  $("open-label").textContent = tr(state.sources.length && !isExample() ? "Adicionar CSV" : "Abrir CSV");
+  $("source").replaceChildren(...state.sources.map((s) => h("li", {},
+    h("span", { class: "truncate", "data-tip": tr(s.name) }, tr(s.name)), h("span", { class: "shrink-0 text-muted" }, plural(s.found.length, "linha", "linhas")),
+    h("button", { type: "button", "aria-label": tr("Retirar {nome}", { nome: tr(s.name) }), "data-tip": tr("Retirar"), onclick: () => remove(s) }, "×"))));
+  $("files-note").textContent = [
+    state.repeated > 0 && tr("Linhas repetidas entre os arquivos, contadas uma vez: {n}.", { n: num(state.repeated) }),
+    state.shared > 0 && tr("Áudios presentes em mais de um arquivo, com as detecções unidas: {n}.", { n: num(state.shared) })].filter(Boolean).join(" ");
+  $("clear").hidden = state.sources.length < 2;
+}
+const isExample = () => Boolean(state.sources[0]?.example);
+function remove(source) {
+  state.sources = state.sources.filter((s) => s !== source);
+  if (!source.example) remember();
+  fail("");
+  show(true);
 }
 function fail(message) {
   $("error").hidden = !message;
   $("error").textContent = message;
 }
 
-async function openFiles(files) {
-  const list = await Promise.all([...files].map(async (f) => ({ name: f.name, text: await f.text() })));
-  if (!list.length) return;
-  api.useSnapshot();
-  if (!show(list)) return;
-  // Reabre sozinho na próxima visita; se não couber, apenas não guarda.
-  try { localStorage.setItem("webird:last", JSON.stringify(list)); } catch { localStorage.removeItem("webird:last"); }
-}
-
-async function start() {
-  skeletons();
+const LAST = "webird:last";
+/** Guarda os CSVs abertos neste navegador, para reabrir com um clique; se não couberem, apenas não guarda. */
+function remember() {
   try {
-    const last = JSON.parse(localStorage.getItem("webird:last"));
-    if (last && show(last)) return;
-  } catch {}
-  await example().catch(welcome);
+    if (state.sources.length) localStorage.setItem(LAST, JSON.stringify(state.sources.map(({ name, text }) => ({ name, text }))));
+    else localStorage.removeItem(LAST);
+  } catch { localStorage.removeItem(LAST); }
 }
-async function example() {
-  const [{ exampleCsv }, snapshot] = await Promise.all([
-    import("./example.js"),
-    fetch("data/example.json").then((r) => r.json()).catch(() => ({})), // sem ele, consulta as fontes ao vivo
-  ]);
-  api.useSnapshot(snapshot);
-  show([{ name: "Dados fictícios de exemplo", text: exampleCsv() }]);
+/** Soma os arquivos aos que já estão abertos. */
+function addSources(list) {
+  const kept = isExample() ? [] : state.sources, added = [], problems = [];
+  for (const { name, text } of list) {
+    const open = [...kept, ...added];
+    if (open.some((s) => s.text === text)) { problems.push(`${name}: ${tr("este arquivo já está aberto")}`); continue; }
+    let label = name;
+    for (let n = 2; open.some((s) => s.name === label); n++) label = `${name} (${n})`;
+    try {
+      const found = parseBirdnet(text, label);
+      if (found.length) added.push({ name: label, text, found });
+      else problems.push(`${name}: ${tr("nenhuma detecção encontrada")}`);
+    } catch (e) {
+      problems.push(`${name}: ${e.message}`);
+    }
+  }
+  fail(problems.join(". "));
+  if (!added.length) return;
+  if (isExample()) api.useSnapshot(); // sai do exemplo: descarta as respostas gravadas
+  state.sources = [...kept, ...added];
+  remember();
+  show(kept.length > 0);
+}
+async function openFiles(files) {
+  addSources(await Promise.all([...files].map(async (f) => ({ name: f.name, text: await f.text() }))));
 }
 
-/** Sem dados: só aparece se o exemplo não puder ser carregado. */
+async function example() {
+  $("welcome").hidden = true;
+  $("workspace").hidden = false;
+  if (!state.raw.length) skeletons();
+  fail("");
+  try {
+    const [{ exampleCsv }, snapshot] = await Promise.all([
+      import("./example.js"),
+      fetch("data/example.json").then((r) => r.json()).catch(() => ({})), // sem ele, consulta as fontes ao vivo
+    ]);
+    api.useSnapshot(snapshot);
+    const text = exampleCsv();
+    state.sources = [{ name: "Dados fictícios de exemplo", text, found: parseBirdnet(text, "exemplo"), example: true }];
+  } catch {
+    fail(tr("Não foi possível carregar o exemplo."));
+  }
+  show();
+}
+
+/** Página sem dados: é assim que ela sempre começa. */
 function welcome() {
-  for (const id of ["taxa", "activity", "conservation", "detail"]) $(id).replaceChildren();
-  $("taxa-note").textContent = tr("Aparece quando você abrir um CSV");
-  $("audios").replaceChildren(h("div", { class: "mx-auto max-w-[52ch] px-4 py-16" },
-    h("h2", { class: "text-2xl font-bold leading-tight tracking-tight" }, tr("Abra um CSV do BirdNET para começar")),
-    h("p", { class: "mb-5 mt-3 leading-relaxed" }, tr("Arraste o arquivo para esta página ou escolha no seu computador. Ele é lido no navegador e não é enviado a nenhum servidor; só os nomes das espécies são consultados no iNaturalist, NCBI, SALVE e IUCN.")),
-    h("button", { type: "button", class: "rounded bg-ink px-3.5 py-1.5 font-semibold text-white", onclick: () => $("file").click() }, tr("Escolher CSV")),
-    h("button", { type: "button", class: "ml-2.5 rounded border border-ink px-3.5 py-1.5 font-semibold hover:bg-faint", onclick: example }, tr("Ver com dados de exemplo"))));
+  Object.assign(state, { sources: [], raw: [], source: "", repeated: 0, shared: 0 });
+  $("report").disabled = $("export").disabled = true;
+  $("workspace").hidden = true;
+  $("welcome").hidden = false;
+  renderSources();
+  let last = [];
+  try { last = JSON.parse(localStorage.getItem(LAST)) || []; } catch {}
+  $("welcome").replaceChildren(h("div", { class: "drop" },
+    h("h2", {}, tr("Abra seus CSVs do BirdNET para começar")),
+    h("p", {}, tr("Arraste um ou mais arquivos para esta página ou escolha no seu computador. Eles são reunidos em um só painel, e você pode adicionar outros depois.")),
+    h("div", { class: "drop-actions" },
+      h("button", { type: "button", class: "drop-main", onclick: () => $("file").click() }, tr("Escolher CSV")),
+      last.length > 0 && h("button", { type: "button", id: "reopen", "data-tip": last.map((s) => s.name).join(", "), onclick: () => addSources(last) }, last.length > 1 ? tr("Reabrir os últimos {n} arquivos", { n: last.length }) : tr("Reabrir {nome}", { nome: last[0].name })),
+      h("button", { type: "button", onclick: example }, tr("Ver com dados de exemplo"))),
+    h("p", { class: "drop-note" }, tr("Os arquivos são lidos no navegador e não são enviados a nenhum servidor; só os nomes das espécies são consultados no iNaturalist, NCBI, SALVE e IUCN."))));
 }
 
 // ---------- Filtro e agregação ----------
@@ -560,10 +621,11 @@ $("lang").addEventListener("click", (e) => {
   $("filter-button").textContent = tr("Filtros");
   fail("");
   if (!state.raw.length) return welcome();
-  $("source").textContent = tr(state.source);
+  renderSources();
   update();
 });
 $("example").addEventListener("click", example);
+$("clear").addEventListener("click", () => { state.sources = []; remember(); fail(""); welcome(); });
 $("tour").addEventListener("click", async () => {
   savedView = null; layout({ left: true, right: true, charts: true });
   if (!state.raw.length) await example();
@@ -608,7 +670,7 @@ sources.start({
   changed,
 });
 translatePage();
-start();
+welcome();
 
 // ---------- Painéis ----------
 
