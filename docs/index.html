@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title data-t="weBIRD: detecções do BirdNET">weBIRD: BirdNET detections</title>
-  <meta name="description" content="Dashboard of BirdNET detections by recording, with iNaturalist photos, NCBI taxonomy, and IUCN and SALVE conservation status.">
+  <title>AIAI - Acoustic Identification Artificial Intelligence</title>
+  <meta name="description" content="AIAI - Acoustic Identification Artificial Intelligence: dashboard of BirdNET detections by recording, with iNaturalist photos, NCBI taxonomy, and IUCN and SALVE conservation status.">
   <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
   <link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
@@ -35,21 +35,9 @@
   <!-- Font Awesome Free v7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2026 Fonticons, Inc. -->
   <svg class="hidden"><symbol id="i-info" viewBox="0 0 640 640"><path d="M320 576C461.4 576 576 461.4 576 320C576 178.6 461.4 64 320 64C178.6 64 64 178.6 64 320C64 461.4 178.6 576 320 576zM288 224C288 206.3 302.3 192 320 192C337.7 192 352 206.3 352 224C352 241.7 337.7 256 320 256C302.3 256 288 241.7 288 224zM280 288L328 288C341.3 288 352 298.7 352 312L352 400L360 400C373.3 400 384 410.7 384 424C384 437.3 373.3 448 360 448L280 448C266.7 448 256 437.3 256 424C256 410.7 266.7 400 280 400L304 400L304 336L280 336C266.7 336 256 325.3 256 312C256 298.7 266.7 288 280 288z"/></symbol></svg>
   <header class="flex flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-line px-4 py-2.5">
-    <h1 class="mr-2"><button id="brand" aria-label="weBIRD" aria-haspopup="dialog"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 236 60" role="img" aria-label="weBIRD">
-<g fill="#2156db">
-<path d="M2 54 16 40 8 39C26 35 32 29 39 20Q47 10 56 19L65 21 55 24C49 39 37 45 24 45Z"/>
-<path class="wing" d="M3 5Q24 6 38 17Q32 25 26 28Q13 21 3 5Z"/>
-<path fill="#46a8f4" d="M6 20 23 30 16 33Z"/>
-<circle cx="50" cy="19.6" r="1.55" fill="white"/>
-<path d="M68 22H75L79 37 83 22H90L94 37 98 22H105L98 45H90L86.5 31 83 45H75Z"/>
-<path fill-rule="evenodd" d="M128 35H112Q113 43 123 38L127 42C120 49 105 46 105 34C105 17 130 17 128 35ZM112 31H121C121 25 113 25 112 31Z"/>
-</g>
-<g fill="#112949" fill-rule="evenodd">
-<path d="M132 14H146C158 14 159 26 153 29C161 32 159 45 147 45H132ZM140 20V26H146C150 26 150 20 146 20ZM140 32V39H147C152 39 152 32 147 32Z"/>
-<path d="M161 14H169V45H161Z"/>
-<path d="M174 14H187C200 14 202 29 194 34L201 45H192L186 35H182V45H174ZM182 21V29H187C193 29 193 21 187 21Z"/>
-<path d="M204 14H215C236 14 236 45 215 45H204ZM212 21V38H215C226 38 226 21 215 21Z"/>
-</g></svg></button></h1>
+    <h1 class="mr-2"><button id="brand" aria-label="AIAI - Acoustic Identification Artificial Intelligence" aria-haspopup="dialog"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 110" aria-hidden="true"><g fill="#10294b"><g transform="translate(5 71)"><path fill-rule="evenodd" d="M0 0 27 -63Q29 -67 33 -67H44L73 0H55L50 -13H23L18 0ZM28 -26H45L36.5 -48Z"/><path d="M79 -60L96 -67V0H79Z"/></g><g transform="translate(119 71)"><path fill-rule="evenodd" d="M0 0 27 -63Q29 -67 33 -67H44L73 0H55L50 -13H23L18 0ZM28 -26H45L36.5 -48Z"/><path d="M79 -60L96 -67V0H79Z"/></g></g><g fill="none" stroke="#1959dc" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round">
+<path d="M7 92H34L40 86 46 98 53 80 60 104 67 87 72 92H148L154 87 160 99 167 80 174 104 181 86 187 92H213"/>
+</g></svg><span aria-hidden="true">Acoustic Identification<br>Artificial Intelligence</span></button></h1>
     <div id="lang" role="group" data-t-label="Idioma" aria-label="Language" class="flex h-9 shrink-0 items-center gap-0.5 rounded border border-line p-0.5 max-md:ml-auto"></div>
     <button type="button" id="tour" class="btn" data-t="Tutorial">Tutorial</button>
     <button type="button" id="example" class="btn" data-t="Exemplo">Example</button>
@@ -111,6 +99,7 @@
 
   <footer class="fixed inset-x-0 bottom-0 z-[3] border-t border-line bg-white px-4 text-center text-sm">
     <p class="truncate font-semibold" data-t="Desenvolvido por Luan Rabelo e Renato Moreira-Oliveira">Developed by Luan Rabelo and Renato Moreira-Oliveira</p>
+    <hr>
     <p class="text-xs text-muted">Instituto Tecnológico Vale</p>
   </footer>
 

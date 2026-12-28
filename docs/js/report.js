@@ -52,10 +52,11 @@ async function photoOf(sci, ratio = 1, width = 360, round = false) {
 /** Logo em vetores, lido do SVG da página: não depende de como o navegador converte SVG em imagem. */
 function drawLogo(doc, x, y, width) {
   const svg = document.querySelector("#brand svg"), k = width / svg.viewBox.baseVal.width;
-  const X = (v) => x + v * k, Y = (v) => y + v * k;
-  for (const el of svg.querySelectorAll("path, circle")) {
-    doc.setFillColor(el.closest("[fill]").getAttribute("fill") === "white" ? "#ffffff" : el.closest("[fill]").getAttribute("fill"));
-    if (el.tagName === "circle") { doc.circle(X(+el.getAttribute("cx")), Y(+el.getAttribute("cy")), el.getAttribute("r") * k, "F"); continue; }
+  doc.setLineCap("round").setLineJoin("round");
+  for (const el of svg.querySelectorAll("path")) {
+    const { e = 0, f = 0 } = el.parentNode.transform.baseVal.consolidate()?.matrix || {}; // o desenho só usa translate
+    const X = (v) => x + (v + e) * k, Y = (v) => y + (v + f) * k;
+    const stroke = el.closest("[stroke]");
     let px = 0, py = 0; // posição atual, em unidades do SVG
     // O desenho só usa os comandos absolutos M, L, H, V, Q, C e Z.
     for (const [, letter, args] of el.getAttribute("d").matchAll(/([MLHVQCZ])([^A-Z]*)/g)) {
@@ -70,12 +71,14 @@ function drawLogo(doc, x, y, width) {
         [px, py] = end;
       }
     }
-    doc.fillEvenOdd();
+    if (stroke) doc.setDrawColor(stroke.getAttribute("stroke")).setLineWidth(stroke.getAttribute("stroke-width") * k).stroke();
+    else doc.setFillColor(el.closest("[fill]").getAttribute("fill")).fillEvenOdd();
   }
+  doc.setLineCap("butt").setLineJoin("miter");
 }
 
 /** Sigla e nome por extenso no cabeçalho; as iniciais (AIAI) saem em negrito e por isso ele não é traduzido. */
-const TAGLINE = "Acoustic Identification by Artificial Intelligence";
+const TAGLINE = "Acoustic Identification Artificial Intelligence";
 
 function sheet() {
   const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4", compress: true });
@@ -185,7 +188,7 @@ function sheet() {
   p.head = (kind,title,italic,meta)=>{
     p.title=title;
     p.kind=kind;
-    doc.setProperties({title:"weBIRD | "+plain(title),subject:plain(kind),author:"weBIRD"});
+    doc.setProperties({title:"AIAI | "+plain(title),subject:plain(kind),author:"AIAI - Acoustic Identification Artificial Intelligence"});
     p.y=24;
     p.text(title,{size:21,style:"bold",gap:italic?0:2});
     if(italic) p.text(italic,{size:12,style:"italic",color:MUTED,gap:2});
@@ -218,7 +221,7 @@ function sheet() {
     const parts = [["AIAI", "bold", INK], [" - ", "normal", MUTED], ...TAGLINE.split(/(?=[A-Z])/).flatMap((w) => [[w[0], "bold", INK], [w.slice(1), "normal", MUTED]])];
     const wide = ([text, style]) => { p.font(9, style); return doc.getTextWidth(text); };
     let x = M + W - parts.reduce((n, part) => n + wide(part), 0);
-    if (before !== p.title || p.kind !== p.title) { p.font(9, "bold", MUTED); p.put(p.lines(before, x - M - 46)[0], x - 5, 11.8, { align: "right" }); doc.setDrawColor(LINE).setLineWidth(0.3).line(x - 2.5, 8.6, x - 2.5, 12.6); }
+    if (before !== p.title || p.kind !== p.title) { p.font(9, "bold", MUTED); p.put(p.lines(before, x - M - 31)[0], x - 5, 11.8, { align: "right" }); doc.setDrawColor(LINE).setLineWidth(0.3).line(x - 2.5, 8.6, x - 2.5, 12.6); }
     for (const part of parts) { const w = wide(part); p.font(9, part[1], part[2]); doc.text(part[0], x, 11.8); x += w; }
   };
   p.save = (name) => {
@@ -226,8 +229,8 @@ function sheet() {
     for (let i = 1; i <= pages; i++) {
       doc.setPage(i);
       doc.setFillColor(BLUE).rect(0,0,210,1.6,"F");
-      drawLogo(doc,M,5.2,36);
-      if(i>1)doc.link(M,5,36,10,{pageNumber:1,top:0});
+      drawLogo(doc,M,4.2,21);
+      if(i>1)doc.link(M,4,21,11,{pageNumber:1,top:0});
       p.tagline(i===1?p.kind:p.title);
       doc.setDrawColor(LINE).setLineWidth(.2).line(M,16,M+W,16);
       const links=sections.filter(a=>[tr("Espécies identificadas"),tr("Identificações por áudio"),tr("Métodos e fontes")].includes(a.title));
@@ -269,7 +272,7 @@ function sources(p, extra = []) {
     "IUCN: The IUCN Red List of Threatened Species. https://www.iucnredlist.org", ...extra]) p.text(line, { size: 8, color: MUTED, gap: 1.2 });
 }
 
-const fileSlug = (sci) => `webird-${sci.replace(/ /g, "-").toLowerCase()}.pdf`;
+const fileSlug = (sci) => `aiai-${sci.replace(/ /g, "-").toLowerCase()}.pdf`;
 
 /** Desenha no idioma escolhido, sem mudar o da página. As datas guardadas dependem do idioma. */
 const drawIn = (lang, draw) => { forgetDates(); try { inLang(lang, draw); } finally { forgetDates(); } };
@@ -418,7 +421,7 @@ function drawFull({ files, species, source, filters, real, days, dateOf, total, 
 
   detections(p, files);
   sources(p);
-  p.save("webird-report.pdf".replace("report", { en: "report", pt: "relatorio", es: "informe" }[getLang()]));
+  p.save("aiai-report.pdf".replace("report", { en: "report", pt: "relatorio", es: "informe" }[getLang()]));
 }
 
 function card(p, s, photo) {

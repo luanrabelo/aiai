@@ -4,13 +4,20 @@
 export const LANGS = { en: ["English", "us"], pt: ["Português", "br"], es: ["Español", "es"] }; // nome e bandeira
 const LOCALES = { en: "en-US", pt: "pt-BR", es: "es" };
 let lang = "pt";
-try { const saved = localStorage.getItem("webird:lang"); if (saved in LANGS) lang = saved; } catch {}
+try { // a página se chamava weBIRD: leva o que já estava guardado (idioma, CSVs, respostas) para o nome novo
+  for (const old of Object.keys(localStorage).filter((k) => k.startsWith("webird"))) {
+    const key = old.replace("webird", "aiai"), value = localStorage.getItem(old);
+    localStorage.removeItem(old);
+    if (/^aiai4?:/.test(key) && localStorage.getItem(key) === null) localStorage.setItem(key, value);
+  }
+} catch {}
+try { const saved = localStorage.getItem("aiai:lang"); if (saved in LANGS) lang = saved; } catch {}
 
 export const getLang = () => lang;
 export const locale = () => LOCALES[lang];
 export function setLang(next) {
   lang = next;
-  try { localStorage.setItem("webird:lang", next); } catch {}
+  try { localStorage.setItem("aiai:lang", next); } catch {}
 }
 /** Roda fn (sem await dentro) em outro idioma, sem mudar o da página. */
 export function inLang(other, fn) {
@@ -55,7 +62,6 @@ const DICT = {
   "Gráficos": ["Charts", "Gráficos"], "Ficha": ["Profile", "Ficha"], "Foco": ["Focus", "Enfoque"], "Restaurar": ["Restore", "Restaurar"],
   "Painéis": ["Panels", "Paneles"], "Mostre ou esconda a taxonomia, os gráficos e a ficha. “Foco” deixa só a lista de áudios; clique de novo para voltar.": ["Show or hide the taxonomy, the charts and the species profile. “Focus” leaves only the recording list; click again to go back.", "Muestre u oculte la taxonomía, los gráficos y la ficha. “Enfoque” deja solo la lista de audios; haga clic de nuevo para volver."],
   // Cabeçalho e carregamento
-  "weBIRD: detecções do BirdNET": ["weBIRD: BirdNET detections", "weBIRD: detecciones de BirdNET"],
   "Exemplo": ["Example", "Ejemplo"], "Tutorial": ["Tutorial", "Tutorial"], "Relatório PDF": ["PDF report", "Informe PDF"], "Abrir CSV": ["Open CSV", "Abrir CSV"], "Escolher CSV": ["Choose CSV", "Elegir CSV"], "Idioma": ["Language", "Idioma"],
   "Dados fictícios de exemplo": ["Fictitious example data", "Datos ficticios de ejemplo"],
   "Abra seus CSVs do BirdNET para começar": ["Open your BirdNET CSVs to begin", "Abra sus CSV de BirdNET para comenzar"],

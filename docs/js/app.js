@@ -130,7 +130,7 @@ function fail(message) {
   $("error").textContent = message;
 }
 
-const LAST = "webird:last";
+const LAST = "aiai:last";
 /** Guarda os CSVs abertos neste navegador, para reabrir com um clique; se não couberem, apenas não guarda. */
 function remember() {
   try {
@@ -671,7 +671,7 @@ addEventListener("drop", (e) => { e.preventDefault(); dragging(false); openFiles
 
 // Dicas de tudo que tem data-tip, inclusive o que ainda vai ser criado.
 window.tippy?.delegate(document.body, {
-  target: "[data-tip]", theme: "webird", maxWidth: 320, delay: [120, 0], duration: [120, 80], ignoreAttributes: true, allowHTML: false,
+  target: "[data-tip]", theme: "aiai", maxWidth: 320, delay: [120, 0], duration: [120, 80], ignoreAttributes: true, allowHTML: false,
   appendTo: (el) => el.closest("dialog") || document.body, // o modal fica acima da página
   onShow(tip) {
     const text = tip.reference.getAttribute("data-tip");
@@ -727,7 +727,7 @@ layout(view);
 // ---------- Logo ampliada ----------
 
 const closeBrand = h("button", { type: "button", onclick: () => brandPreview.close() }, "×");
-const brandPreview = h("dialog", { id: "brand-preview", "aria-label": "weBIRD", onclick: (e) => { if (e.target === brandPreview) brandPreview.close(); } }, closeBrand, $("brand").firstElementChild.cloneNode(true));
+const brandPreview = h("dialog", { id: "brand-preview", "aria-label": "AIAI - Acoustic Identification Artificial Intelligence", onclick: (e) => { if (e.target === brandPreview) brandPreview.close(); } }, closeBrand, h("img", { src: "img/AIAI-completa.svg", alt: "AIAI - Acoustic Identification Artificial Intelligence" }));
 document.body.append(brandPreview);
 $("brand").addEventListener("click", () => {
   closeBrand.setAttribute("aria-label", tr("Fechar"));

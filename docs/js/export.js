@@ -4,7 +4,7 @@ import { getLang, tr } from "./i18n.js";
 import * as api from "./api.js";
 import { actionsOf, codeOf, loadNames, nameIn, taxonOf, threatsOf, trendOf, NOISE, UNPLACED } from "./sources.js";
 
-const PREVIEW = 60, SAVED = "webird:csv";
+const PREVIEW = 60, SAVED = "aiai:csv";
 
 const taxon = (rank) => (r) => { const v = taxonOf(r.sci)[rank]; return v === NOISE || v === UNPLACED ? tr(v) : v; };
 const status = (source) => (r) => { const c = r.real && codeOf(source, r.sci); return r.real ? (!c ? tr("não consultado") : c === "none" ? tr("sem ficha") : c) : ""; };
@@ -91,7 +91,7 @@ export function openExport(files) {
   const note = h("p", { class: "text-sm text-muted", "aria-live": "polite" }), waiting = h("p", { class: "export-wait", hidden: true });
   const save = h("button", { type: "button", class: "species-pdf", onclick: () => {
     const url = URL.createObjectURL(new Blob([csvText(rows, columnsNow(), options)], { type: "text/csv;charset=utf-8" }));
-    h("a", { href: url, download: options.sep === "\t" ? "webird.tsv" : "webird.csv" }).click();
+    h("a", { href: url, download: options.sep === "\t" ? "aiai.tsv" : "aiai.csv" }).click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   } }, tr("Baixar CSV"));
 

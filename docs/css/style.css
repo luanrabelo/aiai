@@ -1,4 +1,4 @@
-/* Visual do weBIRD. As classes utilitárias nos arquivos .html e .js vêm do Tailwind (CDN);
+/* Visual do AIAI. As classes utilitárias nos arquivos .html e .js vêm do Tailwind (CDN);
    as cores e os tamanhos dele estão no tailwind.config do index.html. Nada aqui é compilado. */
 
 /* ---------- Base ---------- */
@@ -17,10 +17,10 @@ input[type=search]{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 .btn:disabled{opacity:.4}
 
 /* ---------- Dicas (Tippy) e tutorial (driver.js) ---------- */
-.tippy-box[data-theme~=webird]{background:#14181d;color:#fff;font-size:12px;line-height:17px;border-radius:4px}
-.tippy-box[data-theme~=webird] .tippy-content{padding:6px 9px;overflow-wrap:anywhere}
-.tippy-box[data-theme~=webird][data-placement^=top]>.tippy-arrow::before{border-top-color:#14181d}
-.tippy-box[data-theme~=webird][data-placement^=bottom]>.tippy-arrow::before{border-bottom-color:#14181d}
+.tippy-box[data-theme~=aiai]{background:#14181d;color:#fff;font-size:12px;line-height:17px;border-radius:4px}
+.tippy-box[data-theme~=aiai] .tippy-content{padding:6px 9px;overflow-wrap:anywhere}
+.tippy-box[data-theme~=aiai][data-placement^=top]>.tippy-arrow::before{border-top-color:#14181d}
+.tippy-box[data-theme~=aiai][data-placement^=bottom]>.tippy-arrow::before{border-bottom-color:#14181d}
 .driver-popover.tour{font-family:Archivo,"Segoe UI",sans-serif;max-width:340px;border-radius:12px;color:#162644}
 .driver-popover.tour .driver-popover-title{font:700 17px/22px Archivo,sans-serif}
 .driver-popover.tour .driver-popover-description{font:400 14px/20px Archivo,sans-serif}
@@ -105,7 +105,7 @@ article button[data-sci]>span:nth-child(n+6){display:none}
 #detail [data-carousel] button.relative{border-radius:6px}
 #detail [data-carousel]>div+div{padding:5px 8px;gap:4px}
 #detail [data-credit]{color:white}
-#detail button.border-ink{color:var(--blue);background:var(--soft);border-color:#cfdeff;border-radius:9px;padding-block:10px}
+#detail button.border-ink{color:var(--blue);background:var(--soft);border-color:#cfdeff;border-radius:9px;padding-block:7px}
 #workspace article button[aria-current=true]{box-shadow:none}
 #taxa-panel:has(#filter-button[aria-expanded=true]){overflow:visible;z-index:5}
 @media(min-width:760px) and (max-width:1099px){
@@ -160,18 +160,16 @@ article button[data-sci]>span:nth-child(n+6){display:none}
 #panels button{padding:7px 6px;font-size:12px}
 #panels button svg{width:14px}
 }
-#brand svg{width:158px;height:auto;display:block}
-body>header:has(#brand){padding-block:10px}
-@media(max-width:759px){#brand svg{width:116px}}
+#brand{display:flex;align-items:center;gap:10px;text-align:left}
+#brand svg{width:84px;height:auto;display:block}
+#brand span{font-size:12px;line-height:15px;font-weight:600;letter-spacing:0;color:#364e70;white-space:nowrap}
+@media(max-width:1099px){#brand span{display:none}}
+body>header:has(#brand){padding-block:7px}
+@media(max-width:759px){#brand svg{width:72px}}
 #brand-preview{margin:auto;width:min(90vw,610px);border:none;border-radius:22px;padding:64px 40px 44px;background:white}
 #brand-preview::backdrop{background:#102c5966;backdrop-filter:blur(4px)}
-#brand-preview svg{width:100%}
+#brand-preview img{width:100%}
 #brand-preview button{position:absolute;right:12px;top:12px;font-size:24px;line-height:36px;width:36px;background:#edf3ff;border-radius:50%}
-@media(prefers-reduced-motion:no-preference){
-.wing{transform-origin:35px 22px}
-#brand:hover .wing,#brand:focus-visible .wing,#brand-preview[open] .wing{animation:flight .65s ease-in-out}
-@keyframes flight{35%{transform:rotate(7deg)}70%{transform:rotate(-1deg)}}
-}
 /* Estados de seleção e pesquisa */
 :root{--pick:#eaf2ff;--active:#174ab7;--ring:#285ee1}
 #workspace :is(#filter-button,#taxa-search,#filter-panel input[type=search]){
@@ -358,3 +356,7 @@ body>header:has(#brand){padding-block:10px}
 .report-langs button:hover,.report-langs button:focus{border-color:var(--blue);background:#edf4ff;outline:none}
 .report-langs button:focus-visible{box-shadow:0 0 0 2px var(--blue)}
 .report-langs img{width:36px;height:24px;object-fit:cover;border-radius:4px}
+/* Rodapé: um traço separa os desenvolvedores do Instituto, em pé na linha única e deitado quando empilha */
+body>footer.fixed{justify-content:center;gap:14px}
+body>footer hr{margin:0;border:0;background:#9fb0c8;width:1px;height:14px}
+@media(max-width:1099px){body>footer.fixed{flex-direction:column;gap:4px;padding-block:6px}body>footer hr{width:96px;height:1px}}

@@ -12,12 +12,12 @@ export const isSpecies = (name) => /^[A-Z][a-z-]+ [a-z-]+$/.test(name);
 
 // ---------- Memória: respostas ficam no navegador por uma semana ----------
 
-const PREFIX = "webird4:";
+const PREFIX = "aiai4:";
 const memory = new Map();
 const keyOf = (source, name) => `${PREFIX}${source}:${name}`;
 
 try { // limpa respostas de versões anteriores da página
-  for (const k of Object.keys(localStorage)) if (k.startsWith("webird") && !k.startsWith(PREFIX) && !k.startsWith("webird:")) localStorage.removeItem(k);
+  for (const k of Object.keys(localStorage)) if (k.startsWith("aiai") && !k.startsWith(PREFIX) && !k.startsWith("aiai:")) localStorage.removeItem(k);
 } catch {}
 
 export function peek(source, name) {

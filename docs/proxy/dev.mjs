@@ -61,4 +61,4 @@ http
       res.writeHead(404).end("Não encontrado");
     }
   })
-  .listen(port, "127.0.0.1", () => console.log(`weBIRD em http://localhost:${port}`));
+  .listen(port, "127.0.0.1", () => console.log(`AIAI em http://localhost:${port}`));
