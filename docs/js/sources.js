@@ -161,21 +161,21 @@ export function taxonOf(sci) {
 }
 export const commonName = (s) => (api.isSpecies(s.sci) ? api.commonOf(s.sci) || s.common : tr("Som não biológico"));
 
-let portuguese = {}, table; // data/names-pt.json: espécies do BirdNET com nome em português
-/** Nome comum em português, seja qual for o idioma da página; sem nenhum, o do CSV. */
-export function portugueseName(s) {
+const names = {}, tables = {}; // data/names-*.json: nomes comuns das espécies do BirdNET em cada idioma
+/** Nome comum no idioma pedido, seja qual for o da página; sem nenhum, o do CSV. */
+export function nameIn(s, lang) {
   if (!api.isSpecies(s.sci)) return tr("Som não biológico");
-  const name = api.commonOf(s.sci, "pt") || portuguese[s.sci] || api.peek("salve", s.sci)?.common || s.common || s.sci;
+  const name = api.commonOf(s.sci, lang) || names[lang]?.[s.sci] || (lang === "pt" && api.peek("salve", s.sci)?.common) || s.common || s.sci;
   return name[0].toUpperCase() + name.slice(1);
 }
-/** Carrega a tabela de nomes e pergunta ao iNaturalist só pelo que não estiver nela. */
-export async function loadPortugueseNames(species) {
-  portuguese = await (table ??= fetch("data/names-pt.json").then((r) => r.json()).catch(() => { table = null; return {}; }));
-  const lacking = [...new Set(species.map((s) => s.sci))].filter((n) => api.isSpecies(n) && !(n in portuguese) && !api.commonOf(n, "pt"));
-  const known = lacking.filter((n) => api.lacksName(n, "pt")).slice(0, 30);
-  if (known.length) await api.fetchNamesBatch(known, "pt").catch(() => {});
+/** Carrega a tabela de nomes do idioma e pergunta ao iNaturalist só pelo que não estiver nela. */
+export async function loadNames(species, lang) {
+  const table = names[lang] = await (tables[lang] ??= fetch(`data/names-${lang}.json`).then((r) => r.json()).catch(() => { tables[lang] = null; return {}; }));
+  const lacking = [...new Set(species.map((s) => s.sci))].filter((n) => api.isSpecies(n) && !(n in table) && !api.commonOf(n, lang));
+  const known = lacking.filter((n) => api.lacksName(n, lang)).slice(0, 30);
+  if (known.length) await api.fetchNamesBatch(known, lang).catch(() => {});
   for (const n of lacking.filter((x) => !api.peek("inat", x)).slice(0, 15)) { // o iNaturalist limita as consultas por minuto
-    try { await api.fetchInat(n, "pt"); } catch { break; }
+    try { await api.fetchInat(n, lang); } catch { break; }
   }
 }
 

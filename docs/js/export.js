@@ -2,7 +2,7 @@
 import { h, category, num, plural, baseName, recordedAt, seconds, SOURCES, TRENDS } from "./util.js";
 import { getLang, tr } from "./i18n.js";
 import * as api from "./api.js";
-import { actionsOf, codeOf, loadPortugueseNames, portugueseName, taxonOf, threatsOf, trendOf, NOISE, UNPLACED } from "./sources.js";
+import { actionsOf, codeOf, loadNames, nameIn, taxonOf, threatsOf, trendOf, NOISE, UNPLACED } from "./sources.js";
 
 const PREVIEW = 60, SAVED = "webird:csv";
 
@@ -24,7 +24,7 @@ const GROUPS = [
     ["kingdom", "Reino", taxon("kingdom")], ["phylum", "Filo", taxon("phylum")], ["class", "Classe", taxon("class")],
     ["order", "Ordem", taxon("order"), true], ["family", "Família", taxon("family"), true], ["genus", "Gênero", taxon("genus"), true],
     ["species", "Espécie", (r) => r.sci, true],
-    ["portuguese", "Nome comum em português", (r) => (r.real ? portugueseName(r) : tr("Som não biológico")), true],
+    ["portuguese", "Nome comum em português", (r) => (r.real ? nameIn(r, "pt") : tr("Som não biológico")), true],
     ["common", "Nome comum no BirdNET", (r) => r.common],
     ["taxid", "TaxID do NCBI", (r) => r.real && api.peek("ncbi", r.sci)?.id],
   ]],
@@ -58,10 +58,14 @@ const rowsOf = (files, unit) => files.flatMap(({ file, species }) => species.fla
   return unit === "hit" ? [...s.hits].sort((a, b) => a.start - b.start).map((d) => ({ ...row, hits: [d], max: d.conf })) : [{ ...row, hits: s.hits, max: s.max }];
 }));
 
+/** Vírgula decimal com ponto e vírgula; com tab, a do idioma da página. */
+const decimalComma = (sep) => sep === ";" || (sep === "\t" && getLang() !== "en");
+
 function csvText(rows, columns, { sep, blank }) {
   const cell = (v) => {
-    if (typeof v === "number") return Number.isFinite(v) ? String(v).replace(".", sep === ";" ? "," : ".") : "";
+    if (typeof v === "number") return Number.isFinite(v) ? String(v).replace(".", decimalComma(sep) ? "," : ".") : "";
     let text = v ? String(v) : "";
+    if (sep === "\t") text = text.replace(/\s+/g, " ").trim(); // nenhum texto pode ter o próprio separador
     if (/^[=+@\t]/.test(text)) text = `'${text}`; // a planilha não deve executar o texto como fórmula
     return /["\r\n]/.test(text) || text.includes(sep) ? `"${text.replace(/"/g, '""')}"` : text;
   };
@@ -87,7 +91,7 @@ export function openExport(files) {
   const note = h("p", { class: "text-sm text-muted", "aria-live": "polite" }), waiting = h("p", { class: "export-wait", hidden: true });
   const save = h("button", { type: "button", class: "species-pdf", onclick: () => {
     const url = URL.createObjectURL(new Blob([csvText(rows, columnsNow(), options)], { type: "text/csv;charset=utf-8" }));
-    h("a", { href: url, download: "webird.csv" }).click();
+    h("a", { href: url, download: options.sep === "\t" ? "webird.tsv" : "webird.csv" }).click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   } }, tr("Baixar CSV"));
 
@@ -99,7 +103,7 @@ export function openExport(files) {
     note.textContent = [plural(rows.length, "linha", "linhas"), plural(columns.length, "coluna", "colunas"), rows.length > PREVIEW && tr("prévia das primeiras {n}", { n: PREVIEW })].filter(Boolean).join(" · ");
     save.disabled = !columns.length || !rows.length;
     if (!columns.length) return table.replaceChildren(h("p", { class: "p-6 text-muted" }, tr("Marque pelo menos uma coluna.")));
-    const show = (v) => (typeof v === "number" ? (Number.isFinite(v) ? v.toLocaleString(options.sep === ";" ? "pt-BR" : "en-US", { maximumFractionDigits: 4, useGrouping: false }) : "") : v || "");
+    const show = (v) => (typeof v === "number" ? (Number.isFinite(v) ? v.toLocaleString(decimalComma(options.sep) ? "pt-BR" : "en-US", { maximumFractionDigits: 4, useGrouping: false }) : "") : v || "");
     const body = shown.map((r, i) => {
       const first = shown[i - 1]?.file !== r.file;
       let span = 1;
@@ -138,7 +142,7 @@ export function openExport(files) {
       h("button", { type: "button", class: "species-close", "aria-label": tr("Fechar"), onclick: () => dialog.close() }, "×"))),
     h("div", { class: "export-body" }, list, h("div", { class: "export-preview" }, h("div", { class: "export-options" },
       choice("Uma linha por", "unit", [["species", "espécie em cada áudio"], ["hit", "trecho detectado"]]),
-      choice("Separador", "sep", [[";", "ponto e vírgula (Excel em português)"], [",", "vírgula"]]),
+      choice("Separador", "sep", [[";", "ponto e vírgula (Excel em português)"], [",", "vírgula"], ["\t", "tab (arquivo .tsv)"]]),
       h("label", { class: "export-check" }, h("input", { type: "checkbox", checked: options.blank, onchange: (e) => { options.blank = e.target.checked; changedChoice(); } }), tr("Escrever o áudio só na primeira linha dele"))),
       waiting, table)),
     h("div", { class: "export-foot" }, note, save));
@@ -148,5 +152,5 @@ export function openExport(files) {
   let timer;
   live = () => { timer ??= setTimeout(() => { timer = null; if (dialog.open) preview(); }, 400); };
   dialog.addEventListener("close", () => { live = null; }, { once: true });
-  loadPortugueseNames(files.flatMap((f) => f.species)).then(() => live?.());
+  loadNames(files.flatMap((f) => f.species), "pt").then(() => live?.());
 }

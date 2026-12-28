@@ -349,3 +349,12 @@ body>header:has(#brand){padding-block:10px}
 #source button:hover{background:#cfe0fb;color:var(--ink)}
 #clear{color:var(--blue);font-weight:600}
 #files-note{color:#516581}
+#report-lang{width:min(460px,94vw);margin:auto;padding:22px 24px 24px;border:0;border-radius:18px;background:white;color:var(--ink);box-shadow:0 25px 90px #0d1c413d;color-scheme:light}
+#report-lang::backdrop{background:#08193587;backdrop-filter:blur(4px)}
+#report-lang .species-close{font-size:22px;background:#edf2fa;border-radius:50%;width:32px;height:32px;line-height:1;flex:none;margin:-4px -4px 0 0}
+#report-lang h2{flex:1;font-size:18px;font-weight:700;line-height:1.35}
+.report-langs{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:18px}
+.report-langs button{display:grid;justify-items:center;gap:9px;padding:16px 6px 13px;border:1px solid #d3dcea;border-radius:12px;font-size:14px;font-weight:600}
+.report-langs button:hover,.report-langs button:focus{border-color:var(--blue);background:#edf4ff;outline:none}
+.report-langs button:focus-visible{box-shadow:0 0 0 2px var(--blue)}
+.report-langs img{width:36px;height:24px;object-fit:cover;border-radius:4px}

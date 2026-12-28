@@ -1,8 +1,8 @@
 // Relatório em PDF das identificações, com os filtros que estão na tela.
-import { RAMP, RANK, TRENDS, category, num, plural, pct, hh, baseName, recordedAt, seconds } from "./util.js";
-import { getLang, locale, tr } from "./i18n.js";
+import { RAMP, RANK, TRENDS, category, num, plural, pct, hh, baseName, recordedAt, forgetDates, seconds } from "./util.js";
+import { getLang, inLang, locale, tr } from "./i18n.js";
 import * as api from "./api.js";
-import { actionsOf, codeOf, loadPortugueseNames, need, portugueseName, taxonOf, taxonomyOf, threatsOf, trendOf, NOISE, UNPLACED } from "./sources.js";
+import { actionsOf, codeOf, loadNames, nameIn, need, taxonOf, taxonomyOf, threatsOf, trendOf, NOISE, UNPLACED } from "./sources.js";
 import { countPoints, mapImage } from "./maps.js";
 import { paragraphs } from "./species.js";
 
@@ -14,7 +14,7 @@ const script = (src) => new Promise((ok, fail) => {
 let library;
 const loadLibrary = () => (library ??= script("vendor/jspdf.umd.min.js").then(() => script("vendor/jspdf.plugin.autotable.min.js")).catch((e) => { library = null; throw e; }));
 
-const M = 15, W = 180, BOTTOM = 276, INK = "#142c50", MUTED = "#4a6281", LINE = "#d6e2f2", FAINT = "#edf4ff", BLUE = "#2156db";
+const M = 15, W = 180, BOTTOM = 276, INK = "#142c50", MUTED = "#4a6281", LINE = "#d6e2f2", FAINT = "#edf4ff", BLUE = "#2156db", STRONG = "#204475", SOFT = "#8fa9cc";
 const COLOR = { EX: "#000000", EW: "#542344", RE: "#5a2d6e", CR: "#d81e05", EN: "#fc7f3f", VU: "#f9e814", NT: "#cce226", LC: "#60c659", DD: "#d1d1c6" };
 const LIGHT_TEXT = ["EX", "EW", "RE", "CR"], THREATENED = ["EX", "EW", "RE", "CR", "EN", "VU"];
 const SOURCE = { salve: "SALVE", iucn: "IUCN" };
@@ -23,6 +23,8 @@ const SOURCE = { salve: "SALVE", iucn: "IUCN" };
 const plain = (v) => String(v ?? "").replace(/[≥≤−›→↓↑ʼ′\u00a0\u2009\u202f]/g, (c) => ({ "≥": ">=", "≤": "<=", "−": "-", "›": ">", "→": "->", "↓": "", "↑": "", "ʼ": "'", "′": "'" }[c] ?? " "))
   .replace(/[^\u0000-\u00ff–—‘’“”•…]/g, (c) => c.normalize("NFD").replace(/[^\u0000-\u00ff]/g, ""));
 
+/** Nome comum no idioma do relatório (ver drawIn). */
+const commonIn = (s) => nameIn(s, getLang());
 /** Marca um nome científico para sair em itálico em p.rich. */
 const MARK = "\u0001", italic = (sci) => MARK + sci + MARK;
 const codeText = (source, sci) => { const c = codeOf(source, sci); return !c ? tr("não consultado") : c === "none" ? tr("sem ficha") : c; };
@@ -31,7 +33,7 @@ const severity = (sci) => Math.min(...["salve", "iucn"].map((s) => { const c = c
 const isThreatened = (sci) => ["salve", "iucn"].some((s) => THREATENED.includes(codeOf(s, sci)));
 
 /** Foto recortada no formato pedido; sem foto ou sem rede, o relatório segue sem ela. */
-async function photoOf(sci, ratio = 1, width = 360) {
+async function photoOf(sci, ratio = 1, width = 360, round = false) {
   const p = api.peek("photos", sci)?.[0];
   if (!p) return null;
   try {
@@ -39,23 +41,41 @@ async function photoOf(sci, ratio = 1, width = 360) {
     const bitmap = await createImageBitmap(await (await fetch(p.src, { cache: "reload", signal: AbortSignal.timeout(12000) })).blob());
     const height = Math.round(width * ratio), scale = Math.max(width / bitmap.width, height / bitmap.height);
     const canvas = Object.assign(document.createElement("canvas"), { width, height });
-    canvas.getContext("2d").drawImage(bitmap, (width - bitmap.width * scale) / 2, (height - bitmap.height * scale) / 2, bitmap.width * scale, bitmap.height * scale);
-    return { data: canvas.toDataURL("image/jpeg", 0.85), credit: `${p.author || tr("Autor não informado")}, ${p.license}` };
+    const pen = canvas.getContext("2d");
+    if (round) { pen.fillStyle = "#ffffff"; pen.fillRect(0, 0, width, height); pen.arc(width / 2, height / 2, width / 2, 0, 2 * Math.PI); pen.clip(); }
+    pen.drawImage(bitmap, (width - bitmap.width * scale) / 2, (height - bitmap.height * scale) / 2, bitmap.width * scale, bitmap.height * scale);
+    return { data: canvas.toDataURL("image/jpeg", 0.85), get credit() { return `${p.author?.replace(/^no rights reserved,\s*uploaded by\s*/i, "") || tr("Autor não informado")}, ${p.license}`; } };
   } catch { return null; }
 }
 
 /** Página, cursor vertical e as peças de desenho. */
-let logo;
-async function prepareBrand() {
-  const svg = document.querySelector("#brand svg");
-  if (!svg || logo) return;
-  const img = new Image();
-  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
-  await img.decode();
-  const canvas = Object.assign(document.createElement("canvas"), {width:708,height:180});
-  canvas.getContext("2d").drawImage(img,0,0,708,180);
-  logo=canvas.toDataURL();
+/** Logo em vetores, lido do SVG da página: não depende de como o navegador converte SVG em imagem. */
+function drawLogo(doc, x, y, width) {
+  const svg = document.querySelector("#brand svg"), k = width / svg.viewBox.baseVal.width;
+  const X = (v) => x + v * k, Y = (v) => y + v * k;
+  for (const el of svg.querySelectorAll("path, circle")) {
+    doc.setFillColor(el.closest("[fill]").getAttribute("fill") === "white" ? "#ffffff" : el.closest("[fill]").getAttribute("fill"));
+    if (el.tagName === "circle") { doc.circle(X(+el.getAttribute("cx")), Y(+el.getAttribute("cy")), el.getAttribute("r") * k, "F"); continue; }
+    let px = 0, py = 0; // posição atual, em unidades do SVG
+    // O desenho só usa os comandos absolutos M, L, H, V, Q, C e Z.
+    for (const [, letter, args] of el.getAttribute("d").matchAll(/([MLHVQCZ])([^A-Z]*)/g)) {
+      const n = (args.match(/-?[\d.]+/g) || []).map(Number), size = { M: 2, L: 2, H: 1, V: 1, Q: 4, C: 6 }[letter];
+      if (letter === "Z") doc.close();
+      for (let i = 0; i < n.length; i += size) {
+        const v = n.slice(i, i + size), end = letter === "H" ? [v[0], py] : letter === "V" ? [px, v[0]] : v.slice(-2);
+        if (letter === "M" && !i) doc.moveTo(X(end[0]), Y(end[1]));
+        else if (letter === "C") doc.curveTo(X(v[0]), Y(v[1]), X(v[2]), Y(v[3]), X(v[4]), Y(v[5]));
+        else if (letter === "Q") doc.curveTo(X(px + (v[0] - px) * 2 / 3), Y(py + (v[1] - py) * 2 / 3), X(end[0] + (v[0] - end[0]) * 2 / 3), Y(end[1] + (v[1] - end[1]) * 2 / 3), X(end[0]), Y(end[1]));
+        else doc.lineTo(X(end[0]), Y(end[1]));
+        [px, py] = end;
+      }
+    }
+    doc.fillEvenOdd();
+  }
 }
+
+/** Sigla e nome por extenso no cabeçalho; as iniciais (AIAI) saem em negrito e por isso ele não é traduzido. */
+const TAGLINE = "Acoustic Identification by Artificial Intelligence";
 
 function sheet() {
   const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4", compress: true });
@@ -136,7 +156,7 @@ function sheet() {
     if (pending) p.put(`...  ${tr("não consultado")}`, x, p.y + 2.6);
     p.y += 6;
   };
-  p.cell = { font: "helvetica", fontSize: 8, cellPadding: { top: 1.3, bottom: 1.3, left: 1.5, right: 1.5 }, textColor: INK, lineColor: LINE, lineWidth: { bottom: 0.2 }, overflow: "linebreak", valign: "middle" };
+  p.cell = { font: "helvetica", fontSize: 8, cellPadding: { top: 1.3, bottom: 1.3, left: 1.5, right: 1.5 }, textColor: INK, lineColor: LINE, lineWidth: { bottom: 0.2, left: 0.2, right: 0.2 }, overflow: "linebreak", valign: "middle" };
   p.table = (options) => {
     doc.autoTable({
       startY: p.y, margin: { left: M, right: M, top: 22, bottom: 22 }, theme: "plain",
@@ -148,13 +168,17 @@ function sheet() {
   };
   /** Números de destaque lado a lado. */
   p.figures = (items) => {
-    const w = W / items.length;
-    p.room(25);
-    items.forEach(([label,value],i)=>{
-      const x=M+i*w;
-      doc.setFillColor(FAINT).roundedRect(x,p.y,w-1.5,21,2,2,"F");
-      p.font(17,"bold",BLUE);p.put(value,x+3,p.y+8.3);
-      p.font(8.5,"bold",INK);doc.text(p.lines(label,w-5),x+3,p.y+14);
+    const gap = 2, w = (W - gap * (items.length - 1)) / items.length, height = 20;
+    p.room(height + 4);
+    items.forEach(([label, value], i) => {
+      const x = M + i * (w + gap), middle = x + w / 2;
+      doc.setFillColor(FAINT).roundedRect(x, p.y, w, height, 2, 2, "F");
+      p.font(8.5, "bold");
+      const lines = p.lines(label, w - 5);
+      // Altura do conjunto: número (4,3), espaço (3,2) e rótulo (2,2 e mais 3,6 por linha extra).
+      const top = p.y + (height - (9.7 + (lines.length - 1) * 3.6)) / 2;
+      p.font(17, "bold", BLUE); p.put(value, middle, top + 4.3, { align: "center" });
+      p.font(8.5, "bold", INK); doc.text(lines, middle, top + 9.7, { align: "center" });
     });
     p.y+=24;
   };
@@ -189,16 +213,22 @@ function sheet() {
     return { left, w };
   };
   p.hourAxis = ({ left, w }) => { p.font(7, "normal", MUTED); for (let i = 0; i < 24; i += 3) p.put(hh(i), M + left + i * w, p.y + 3.2); p.y += 6; };
+  /** À direita do cabeçalho; no relatório de uma espécie, `before` vem antes do nome por extenso. */
+  p.tagline = (before) => {
+    const parts = [["AIAI", "bold", INK], [" - ", "normal", MUTED], ...TAGLINE.split(/(?=[A-Z])/).flatMap((w) => [[w[0], "bold", INK], [w.slice(1), "normal", MUTED]])];
+    const wide = ([text, style]) => { p.font(9, style); return doc.getTextWidth(text); };
+    let x = M + W - parts.reduce((n, part) => n + wide(part), 0);
+    if (before !== p.title || p.kind !== p.title) { p.font(9, "bold", MUTED); p.put(p.lines(before, x - M - 46)[0], x - 5, 11.8, { align: "right" }); doc.setDrawColor(LINE).setLineWidth(0.3).line(x - 2.5, 8.6, x - 2.5, 12.6); }
+    for (const part of parts) { const w = wide(part); p.font(9, part[1], part[2]); doc.text(part[0], x, 11.8); x += w; }
+  };
   p.save = (name) => {
     const pages = doc.getNumberOfPages();
     for (let i = 1; i <= pages; i++) {
       doc.setPage(i);
       doc.setFillColor(BLUE).rect(0,0,210,1.6,"F");
-      if (logo) doc.addImage(logo,"PNG",M,6.2,31,7.88,"brand");
-      else {p.font(13,"bold",BLUE);p.put("weBIRD",M,12);}
-      if(i>1)doc.link(M,5,32,10,{pageNumber:1,top:0});
-      p.font(9,"bold",MUTED);
-      p.put(i===1?p.kind:p.lines(p.title,92)[0],M+W,11.8,{align:"right"});
+      drawLogo(doc,M,5.2,36);
+      if(i>1)doc.link(M,5,36,10,{pageNumber:1,top:0});
+      p.tagline(i===1?p.kind:p.title);
       doc.setDrawColor(LINE).setLineWidth(.2).line(M,16,M+W,16);
       const links=sections.filter(a=>[tr("Espécies identificadas"),tr("Identificações por áudio"),tr("Métodos e fontes")].includes(a.title));
       let pos=M;
@@ -231,26 +261,29 @@ function sources(p, extra = []) {
   p.section(tr("Métodos e fontes"), null, 45);
   const small = { size: 8.5, gap: 1.8 };
   p.text(tr("As espécies foram identificadas automaticamente pelo BirdNET. A Confidence é uma pontuação do modelo, não a probabilidade de acerto. Confirme as identificações com especialista antes de usá-las, em especial as de espécies ameaçadas, com poucas detecções ou fora da área conhecida."), small);
-  p.text(`${tr("Uma detecção é uma espécie em um áudio, mesmo que ela apareça em vários trechos.")} ${tr("Taxonomia: NCBI Taxonomy. Nomes comuns e fotos: iNaturalist.")} ${tr("Consultado em {d}.", { d: today() })}`, small);
+  p.text(`${tr("Uma detecção é uma espécie em um áudio, mesmo que ela apareça em vários trechos.")} ${tr("A taxonomia do NCBI foi obtida com o dataFishing (Rabelo et al., 2025).")} ${tr("Nomes comuns e fotos: iNaturalist.")} ${tr("Consultado em {d}.", { d: today() })}`, small);
   for (const line of ["BirdNET: Kahl, S., Wood, C. M., Eibl, M., Klinck, H. (2021). BirdNET: A deep learning solution for avian diversity monitoring. Ecological Informatics, 61, 101236.",
+    "dataFishing: Rabelo, L., Sodré, D., Balcázar, O. D. A., do Rosário, M. F., Guimarães-Costa, A. J., Gomes, G., Sampaio, I., Vallinoto, M. (2025). dataFishing: An efficient Python tool and user-friendly web-form for mining mitochondrial and chloroplast sequences, taxonomic, and biodiversity data. Ecological Informatics, 85, 102970. https://doi.org/10.1016/j.ecoinf.2024.102970",
+    "NCBI Taxonomy: National Center for Biotechnology Information. https://www.ncbi.nlm.nih.gov/taxonomy",
     "SALVE: Instituto Chico Mendes de Conservação da Biodiversidade (ICMBio). Sistema de Avaliação do Risco de Extinção da Biodiversidade. https://salve.icmbio.gov.br",
     "IUCN: The IUCN Red List of Threatened Species. https://www.iucnredlist.org", ...extra]) p.text(line, { size: 8, color: MUTED, gap: 1.2 });
 }
 
 const fileSlug = (sci) => `webird-${sci.replace(/ /g, "-").toLowerCase()}.pdf`;
 
-/** { files, species, source, filters, only }: `only` gera o relatório de uma espécie. */
-export async function createReport({ files, species, source, filters, only, area }) {
+/** Desenha no idioma escolhido, sem mudar o da página. As datas guardadas dependem do idioma. */
+const drawIn = (lang, draw) => { forgetDates(); try { inLang(lang, draw); } finally { forgetDates(); } };
+
+/** { files, species, source(), filters(), only, area, lang }: `only` gera o relatório de uma espécie. */
+export async function createReport({ files, species, source, filters, only, area, lang = getLang() }) {
   await loadLibrary();
-  await prepareBrand().catch(()=>{});
-  // Os nomes comuns saem sempre em português.
-  await loadPortugueseNames(only ? species.filter((s) => s.sci === only) : species);
-  return only ? speciesReport(files, species.find((s) => s.sci === only), source, filters, area) : fullReport(files, species, source, filters);
+  await loadNames(only ? species.filter((s) => s.sci === only) : species, lang);
+  return only ? speciesReport(files, species.find((s) => s.sci === only), source, filters, area, lang) : fullReport(files, species, source, filters, lang);
 }
 
 // ---------- Relatório geral ----------
 
-async function fullReport(files, species, source, filters) {
+async function fullReport(files, species, source, filters, lang) {
   const real = species.filter((s) => api.isSpecies(s.sci));
   const days = [...new Set(files.map((f) => recordedAt(f.file)?.day).filter(Boolean))].sort();
   const dateOf = (day) => recordedAt(files.find((f) => recordedAt(f.file)?.day === day).file);
@@ -261,8 +294,12 @@ async function fullReport(files, species, source, filters) {
   for (const s of new Set([...cards, ...real.slice(0, 10)])) if (!api.peek("inat", s.sci)) await api.fetchInat(s.sci).catch(() => {});
   const missing = cards.map((s) => s.sci).filter((n) => api.peek("inat", n) && !api.peek("photos", n));
   if (missing.length) await api.fetchPhotosBatch(missing).catch(() => {});
-  const photos = new Map(await Promise.all(cards.map(async (s) => [s.sci, await photoOf(s.sci)])));
+  const photos = new Map(await Promise.all(cards.map(async (s) => [s.sci, await photoOf(s.sci, 1, 720, true)])));
 
+  drawIn(lang, () => drawFull({ files, species, source: source(), filters: filters(), real, days, dateOf, total, priority, cards, photos }));
+}
+
+function drawFull({ files, species, source, filters, real, days, dateOf, total, priority, cards, photos }) {
   const p = sheet(), { doc } = p;
   p.head(tr("Relatório de identificações acústicas"), tr("Relatório de identificações acústicas"), null, [
     [tr("Dados"), source], ...(days.length ? [[tr("Gravações"), days.length > 1 ? tr("{a} a {b}", { a: dateOf(days[0]).date, b: dateOf(days.at(-1)).date }) : dateOf(days[0]).date]] : []),
@@ -279,7 +316,7 @@ async function fullReport(files, species, source, filters) {
   const outside = real.filter((s) => codeOf("salve", s.sci) === "none"), pending = real.filter((s) => !codeOf("salve", s.sci) || !codeOf("iucn", s.sci));
   const count = (list) => plural(list.length, "espécie", "espécies");
   const findings = [
-    top && tr("A espécie mais frequente foi {a} ({s}), em {n}.", { a: portugueseName(top), s: italic(top.sci), n: plural(top.files.size, "áudio", "áudios") }),
+    top && tr("A espécie mais frequente foi {a} ({s}), em {n}.", { a: commonIn(top), s: italic(top.sci), n: plural(top.files.size, "áudio", "áudios") }),
     days.length && tr("A maior atividade foi às {h}, com {n}.", { h: hh(peak), n: plural(hours[peak], "detecção", "detecções") }),
     real.length && (threatened.length ? tr("{n} com categoria de ameaça (VU, EN ou CR) no SALVE ou na IUCN: {l}.", { n: count(threatened), l: speciesList(threatened.map((s) => italic(s.sci))) }) : tr("Nenhuma espécie em categoria de ameaça (VU, EN ou CR) entre as consultadas.")),
     declining.length && tr("{n} com população em declínio segundo pelo menos uma das fontes.", { n: count(declining) }),
@@ -332,7 +369,7 @@ async function fullReport(files, species, source, filters) {
   if (frequent.length) {
     p.section(tr("Espécies mais frequentes"), tr("número de áudios"), 16 + frequent.length * 6);
     for (const s of frequent) {
-      p.font(8.5); const name = p.lines(portugueseName(s), 62)[0]; doc.text(name, M, p.y + 3.4);
+      p.font(8.5); const name = p.lines(commonIn(s), 62)[0]; doc.text(name, M, p.y + 3.4);
       const at = M + doc.getTextWidth(name) + 1.5;
       p.font(7.5, "italic", MUTED); const sci = p.lines(s.sci, 88 - (at - M))[0]; if (sci.length > 6) doc.text(sci, at, p.y + 3.4);
       const w = (s.files.size / frequent[0].files.size) * 78;
@@ -361,12 +398,14 @@ async function fullReport(files, species, source, filters) {
       const { s, t } = x, before = sorted[i - 1], isLast = i === sorted.length - 1, real = api.isSpecies(s.sci);
       const mark = (src) => ({ content: "", source: real ? src : null, sci: s.sci });
       return [merged(tr(orderOf(x)), orderOf(x), orderOf(before), isLast, { fontStyle: "bold" }), merged(t.family || "", familyOf(x), familyOf(before), isLast),
-        { content: plain(s.sci), styles: { fontStyle: "italic" } }, byHyphen(p, portugueseName(s), 33), num(s.files.size), pct(s.max), mark("salve"), mark("iucn")];
+        { content: plain(s.sci), styles: { fontStyle: "italic" } }, byHyphen(p, commonIn(s), 33), num(s.files.size), pct(s.max), mark("salve"), mark("iucn")];
     }),
     styles: { ...p.cell, fontSize: 7.5 },
     columnStyles: { 0: { cellWidth: 26 }, 1: { cellWidth: 25 }, 2: { cellWidth: 35 }, 4: { halign: "right", cellWidth: 17 }, 5: { halign: "right", cellWidth: 16 }, 6: { cellWidth: 12.5 }, 7: { cellWidth: 12.5 } },
     didParseCell: (d) => { if (d.section === "head" && [4, 5].includes(d.column.index)) d.cell.styles.halign = "right"; },
-    ...mergedText(p),
+    // Linha forte entre ordens e, da coluna da família em diante, uma mais leve entre famílias.
+    ...mergedText(p, (i) => (!i ? [] : orderOf(sorted[i]) !== orderOf(sorted[i - 1]) ? [{ x: M, width: 0.35, color: STRONG }]
+      : familyOf(sorted[i]) !== familyOf(sorted[i - 1]) ? [{ x: M + 26, width: 0.25, color: SOFT }] : [])),
     didDrawCell: (d) => {
       const { source: src, sci } = d.cell.raw || {}, middle = d.cell.y + d.cell.height / 2;
       if (d.section !== "body" || !src) return;
@@ -378,13 +417,12 @@ async function fullReport(files, species, source, filters) {
   });
 
   detections(p, files);
-  const credits = cards.map((s) => photos.get(s.sci) && `${s.sci}: ${photos.get(s.sci).credit}`).filter(Boolean);
-  sources(p, credits.length ? [`${tr("Fotos")}: ${credits.join("; ")}.`] : []);
+  sources(p);
   p.save("webird-report.pdf".replace("report", { en: "report", pt: "relatorio", es: "informe" }[getLang()]));
 }
 
 function card(p, s, photo) {
-  const { doc } = p, x = M + 31, width = W - 31;
+  const { doc } = p, D = 48, x = M + D + 5, width = W - D - 5; // D: diâmetro da foto
   const salve = api.peek("salve", s.sci), threats = threatsOf(s.sci).list.map((t) => tr(t.group)), actions = actionsOf(s.sci), t = taxonOf(s.sci);
   const facts = [[tr("Ameaças"), threats.join("; ") || tr("Sem registro")], [tr("Ações necessárias"), actions.needed.join("; ")], [tr("Ações existentes"), actions.existing.join("; ")],
     [tr("Biomas"), (salve?.biomes || []).map((b) => tr(b)).join(", ")]].filter(([, v]) => v);
@@ -393,18 +431,23 @@ function card(p, s, photo) {
   const indents = facts.map(([k]) => doc.getTextWidth(plain(`${k}:`)) + 1.2);
   p.font(8);
   const blocks = facts.map(([, v], i) => {
-    const first = p.lines(v, width - indents[i])[0], rest = plain(v).slice(first.length).trim();
-    return [first, ...(rest ? p.lines(rest, width) : [])];
+    const first = p.lines(v, width - 1.5 - indents[i])[0], rest = plain(v).slice(first.length).trim();
+    return [first, ...(rest ? p.lines(rest, width - 1.5) : [])];
   });
-  const height = Math.max(31, 21 + blocks.reduce((n, b) => n + b.length * 3.6 + 0.8, 0));
-  p.room(height + 4);
-  const top = p.y;
-  if (photo) doc.addImage(photo.data, "JPEG", M, top, 27, 27);
-  else {
-    doc.setFillColor(FAINT).roundedRect(M,top,27,27,2,2,"F");
-    p.font(17,"bold",BLUE);p.put(s.sci.split(" ").slice(0,2).map(x=>x[0]).join("").toUpperCase(),M+13.5,top+15.5,{align:"center"});
+  const inner = 19 + blocks.reduce((n, b) => n + b.length * 3.6 + 0.8, 0), caption = !photo ? [] : (p.font(7), doc.getTextWidth(plain(photo.credit)) <= D) ? [plain(photo.credit)]
+    : photo.credit.split(/,(?= CC[^,]*$)/).flatMap((part) => p.lines(part.trim(), D)); // nome comprido: a licença vai inteira para a linha de baixo
+  const picture = D + (caption.length && 1.2 + caption.length * 2.9), height = Math.max(picture, inner);
+  p.room(height + 6);
+  const top = p.y + (height - inner) / 2, middle = p.y + (height - picture) / 2 + D / 2; // centro do círculo; foto e autor ficam no meio da linha
+  if (photo) {
+    doc.addImage(photo.data, "JPEG", M, middle - D / 2, D, D);
+    p.font(7, "normal", MUTED);
+    caption.forEach((line, i) => doc.text(line, M + D / 2, middle + D / 2 + 3.3 + i * 2.9, { align: "center" }));
+  } else {
+    doc.setFillColor(FAINT).circle(M + D / 2, middle, D / 2, "F");
+    p.font(26,"bold",BLUE);p.put(s.sci.split(" ").slice(0,2).map(x=>x[0]).join("").toUpperCase(),M+D/2,middle+3.2,{align:"center"});
   }
-  p.font(11, "bold"); p.put(p.lines(portugueseName(s), width - 34)[0], x, top + 3.6);
+  p.font(11, "bold"); p.put(p.lines(commonIn(s), width - 34)[0], x, top + 3.6);
   p.font(8.5, "bold"); p.put(`${plural(s.files.size, "áudio", "áudios")}, ${pct(s.max)}`, M + W, top + 3.6, { align: "right" });
   p.font(8.5, "italic", MUTED); p.put(s.sci, x, top + 8);
   const wide = doc.getTextWidth(s.sci);
@@ -412,9 +455,11 @@ function card(p, s, photo) {
   ["salve", "iucn"].forEach((src, i) => {
     const at = x + i * (width / 2), code = codeOf(src, s.sci);
     p.badge(code, at + 2.8, top + 13.8, 2.8);
-    p.font(8, "bold"); p.put(SOURCE[src], at + 7.2, top + 13);
-    const wide = doc.getTextWidth(SOURCE[src]) + 1.5, trend = trendText(src, s.sci);
-    p.font(8); p.put(!code || code === "none" ? codeText(src, s.sci) : category(code), at + 7.2 + wide, top + 13);
+    // Sem tendência há uma linha só, que fica no meio da bolinha.
+    const trend = trendText(src, s.sci), base = top + (trend ? 13 : 14.8);
+    p.font(8, "bold"); p.put(SOURCE[src], at + 7.2, base);
+    const wide = doc.getTextWidth(SOURCE[src]) + 1.5;
+    p.font(8); p.put(!code || code === "none" ? codeText(src, s.sci) : category(code), at + 7.2 + wide, base);
     if (trend) { p.trend(trendOf(src, s.sci), at + 8.7, top + 15.8); p.font(8, "normal", MUTED); p.put(tr("população: {t}", { t: trend }), at + 11.4, top + 16.8); }
   });
   let y = top + 22.5;
@@ -424,13 +469,13 @@ function card(p, s, photo) {
     for (const [j, line] of blocks[i].entries()) { doc.text(line, x + (j ? 0 : indents[i]), y); y += 3.6; }
     y += 0.8;
   });
-  p.y = top + height;
+  p.y += height + 2;
   p.rule();
   p.y += 4;
 }
 
 /** Célula que se repete nas linhas seguintes: a linha de cima sai só na primeira e o texto, no meio delas. */
-const merged = (text, group, before, isLast, styles = {}) => ({ content: plain(text), group, styles: { fillColor: "#ffffff", lineWidth: { top: group === before ? 0 : 0.2, bottom: isLast ? 0.2 : 0 }, ...styles } });
+const merged = (text, group, before, isLast, styles = {}) => ({ content: plain(text), group, styles: { fillColor: "#ffffff", lineWidth: { top: group === before ? 0 : 0.2, bottom: isLast ? 0.2 : 0, left: 0.2, right: 0.2 }, ...styles } });
 /** Nome comprido quebra depois do hífen ou espaço, não no meio da palavra. */
 function byHyphen(p, name, width) {
   p.font(7.5);
@@ -442,10 +487,12 @@ function byHyphen(p, name, width) {
   return lines.join("\n");
 }
 /** Escreve o texto das células unidas uma vez, no meio do grupo; se ele continua em outra página, repete lá. */
-function mergedText(p) {
-  let groups = [];
+function mergedText(p, dividers = () => []) {
+  let groups = [], cuts = [];
   return {
+    alternateRowStyles: {},
     willDrawCell: (d) => {
+      if (d.section === "body" && !d.column.index) cuts.push(...dividers(d.row.index).map((cut) => ({ ...cut, y: d.cell.y })));
       const { cell } = d, group = d.section === "body" && cell.raw?.group;
       if (!group) return;
       const column = d.column.index, open = groups.findLast((g) => g.column === column);
@@ -459,18 +506,23 @@ function mergedText(p) {
         p.font(g.size, g.style);
         g.lines.forEach((line, i) => p.doc.text(line, g.x, (g.top + g.bottom) / 2 + (i - (g.lines.length - 1) / 2) * step + g.size * 0.122));
       }
-      groups = [];
+      // Linhas entre os grupos, por cima da grade; a última fecha a tabela na página.
+      const end = Math.max(...groups.map((g) => g.bottom));
+      if (groups.length) cuts.push({ y: end, x: M, width: 0.35, color: STRONG });
+      for (const { x, y, width, color } of cuts) p.doc.setDrawColor(color).setLineWidth(width).line(x, y, M + W, y);
+      groups = []; cuts = [];
     },
   };
 }
 
 function detections(p, files, only) {
   p.section(tr("Identificações por áudio"));
+  const first = new Set(files.map(((row) => (f) => (row += f.species.length) - f.species.length)(0)));
   p.table({
     head: [[tr("Data"), tr("Hora"), tr("Áudio"), ...(only ? [] : [tr("Espécie")]), tr("Trechos na gravação"), tr("Conf. máx.")].map(plain)],
     columnStyles: only ? { 4: { halign: "right" } } : { 0: { cellWidth: 21 }, 1: { cellWidth: 12 }, 2: { cellWidth: 40 }, 3: { fontStyle: "italic", cellWidth: 42 }, 5: { halign: "right", cellWidth: 18 } },
     didParseCell: (d) => { if (d.section === "head" && d.column.index === (only ? 4 : 5)) d.cell.styles.halign = "right"; },
-    ...mergedText(p),
+    ...mergedText(p, (i) => (i && !only && first.has(i) ? [{ x: M, width: 0.25, color: SOFT }] : [])),
     body: files.flatMap(({ file, species: list }, f) => list.map((s, i) => {
       const at = recordedAt(file);
       return [at?.date || "", at?.time || "", merged(baseName(file), file, i ? file : null, f === files.length - 1 && i === list.length - 1), ...(only ? [] : [plain(s.sci)]), plain(spans(s.hits)), pct(s.max)];
@@ -480,15 +532,20 @@ function detections(p, files, only) {
 
 // ---------- Relatório de uma espécie ----------
 
-async function speciesReport(allFiles, s, source, filters, area) {
+async function speciesReport(allFiles, s, source, filters, area, lang) {
   const { sci } = s, isReal = api.isSpecies(sci);
   if (isReal) await need(sci, true);
   const files = allFiles.map((f) => ({ ...f, species: f.species.filter((x) => x.sci === sci) })).filter((f) => f.species.length);
-  const salve = api.peek("salve", sci), iucn = api.peek("iucn", sci), details = api.peek("iucnDetails", sci), ficha = api.peek("salveFicha", sci), t = taxonOf(sci);
+  const salve = api.peek("salve", sci), iucn = api.peek("iucn", sci), details = api.peek("iucnDetails", sci), ficha = api.peek("salveFicha", sci);
   const map = (kind, values) => (values?.length ? mapImage(kind, values, api.peek("salvePoints", sci), area).catch(() => null) : null);
   const [photo, biomes, states, world] = await Promise.all([photoOf(sci, 0.75, 900), map("biomes", salve?.biomes), map("states", salve?.states), map("world", details?.countries)]);
+  const points = api.peek("salvePoints", sci), chosen = area && points?.records ? await countPoints(points, area) : null;
+  drawIn(lang, () => drawSpecies({ s, sci, isReal, files, salve, iucn, details, ficha, area, photo, biomes, states, world, points, chosen, source: source(), filters: filters() }));
+}
+
+function drawSpecies({ s, sci, isReal, files, salve, iucn, details, ficha, area, photo, biomes, states, world, points, chosen, source, filters }) {
   const p = sheet(), { doc } = p;
-  p.head(tr("Relatório da espécie"), portugueseName(s), isReal ? sci : null, [[tr("Dados"), source], [tr("Filtros"), filters.join("; ")], [tr("Gerado em"), new Date().toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" })]]);
+  p.head(tr("Relatório da espécie"), commonIn(s), isReal ? sci : null, [[tr("Dados"), source], [tr("Filtros"), filters.join("; ")], [tr("Gerado em"), new Date().toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" })]]);
   const days = new Set(files.map((f) => recordedAt(f.file)?.day).filter(Boolean)), peak = s.hours.some(Boolean) ? hh(s.hours.indexOf(Math.max(...s.hours))) : "–";
   p.figures([[tr("Áudios com a espécie"), num(files.length)], [tr("Confiança máxima"), pct(s.max)], [tr("Dias com registro"), num(days.size)], [tr("Hora de pico"), peak]]);
 
@@ -552,11 +609,10 @@ async function speciesReport(allFiles, s, source, filters, area) {
         deep = Math.max(deep, 8 + wide * world.ratio);
       }
       p.y = at + deep;
-      const points = api.peek("salvePoints", sci);
       if (maps.length && points?.records) {
         p.y += 0.5;
         if (filtered?.length) {
-          const n = await countPoints(points, area);
+          const n = chosen;
           p.text(`${tr("Área escolhida")}: ${filtered.map((x) => tr(x)).join(", ")}. ${tr("{a} de {b} registros na área escolhida", { a: num(n.shown), b: num(n.total) })}.`, { size: 8, style: "bold", gap: 0.8 });
         }
         p.text([points.records.length && tr("Em vermelho, os registros de ocorrência."), points.historic.length && tr("Em preto, os registros históricos."), tr("Pontos lidos da imagem do mapa oficial do SALVE; posição aproximada.")].filter(Boolean).join(" "), { size: 7.5, color: MUTED, gap: 1 });

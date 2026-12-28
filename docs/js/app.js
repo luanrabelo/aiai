@@ -561,16 +561,33 @@ function openSpecies(sci) {
   openModal(state.species.find((s) => s.sci === sci), { files: state.files, end: state.end, report: (s, button, area) => report(button, s.sci, area) });
 }
 
+/** Pergunta o idioma do relatório; devolve null se a pessoa desistir. O da página já vem em foco. */
+function askLanguage() {
+  const dialog = $("report-lang");
+  dialog.replaceChildren(
+    h("div", { class: "flex items-start gap-4" }, h("h2", { id: "report-lang-title" }, tr("Em qual idioma você quer o relatório?")),
+      h("button", { type: "button", class: "species-close", "aria-label": tr("Fechar"), onclick: () => dialog.close() }, "×")),
+    h("div", { class: "report-langs" }, Object.entries(LANGS).map(([code, [name, flag]]) => h("button", { type: "button", lang: code, "data-report": code, onclick: () => dialog.close(code) },
+      h("img", { src: `img/flags/${flag}.png`, alt: "", width: 36 }), name))));
+  dialog.returnValue = "";
+  dialog.showModal();
+  dialog.querySelector(`[data-report="${getLang()}"]`).focus();
+  return new Promise((done) => dialog.addEventListener("close", () => done(dialog.returnValue || null), { once: true }));
+}
+
 async function report(button, only, area) {
+  const lang = await askLanguage();
+  if (!lang) return;
   const label = button.textContent;
   button.disabled = true;
   button.textContent = tr("Gerando PDF…");
   try {
+    // Nomes, filtros e datas são traduzidos só na hora de desenhar, no idioma do relatório.
+    const { source } = state, confidence = $("confidence-value").textContent, chosen = Object.keys(GROUPS).filter((g) => state.filters[g].size).map((g) => [g, [...state.filters[g]]]);
     const { createReport } = await import("./report.js");
     await createReport({
-      files: state.files, species: state.species, source: tr(state.source), only, area,
-      filters: [`${tr("Confiança mínima")}: ${$("confidence-value").textContent}`, 
-        ...Object.keys(GROUPS).filter((g) => state.filters[g].size).map((g) => `${tr(GROUPS[g])}: ${[...state.filters[g]].map((v) => labelOf(g, v)).join(", ")}`)].filter(Boolean),
+      files: state.files, species: state.species, source: () => tr(source), only, area, lang,
+      filters: () => [`${tr("Confiança mínima")}: ${confidence}`, ...chosen.map(([g, values]) => `${tr(GROUPS[g])}: ${values.map((v) => labelOf(g, v)).join(", ")}`)],
     });
     button.textContent = label;
   } catch (e) {
@@ -642,6 +659,7 @@ $("filter-button").addEventListener("click", () => {
 addEventListener("pointerdown", (e) => { if (!e.target.closest("#filter-panel, #filter-button")) closeFilters(); });
 $("filter-panel").addEventListener("keydown", (e) => { if (e.key === "Escape") { closeFilters(); $("filter-button").focus(); } });
 $("report").addEventListener("click", (e) => report(e.currentTarget));
+$("report-lang").addEventListener("click", (e) => { if (e.target === $("report-lang")) $("report-lang").close(); });
 $("export").addEventListener("click", () => openExport(state.files));
 $("export-modal").addEventListener("click", (e) => { if (e.target === $("export-modal")) $("export-modal").close(); });
 $("file").addEventListener("change", async (e) => { await openFiles(e.target.files); e.target.value = ""; });

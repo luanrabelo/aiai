@@ -55,7 +55,7 @@
     <button type="button" id="example" class="btn" data-t="Exemplo">Example</button>
     <button type="button" id="export" disabled class="btn" data-t="Baixar CSV">Download CSV</button>
     <button type="button" id="report" disabled class="btn" data-t="Relatório PDF">PDF report</button>
-    <label id="open" class="btn inline-flex cursor-pointer items-center !bg-ink text-white focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-blue"><span id="open-label" data-t="Abrir CSV">Open CSV</span><input type="file" id="file" accept=".csv,.txt,text/csv" multiple class="sr-only"></label>
+    <label id="open" class="btn inline-flex cursor-pointer items-center !bg-ink text-white focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-blue"><span id="open-label" data-t="Abrir CSV">Open CSV</span><input type="file" id="file" accept=".csv,.tsv,.txt,text/csv" multiple class="sr-only"></label>
   </header>
   <p id="error" class="bg-[#b3180a] px-4 py-2 text-white" role="alert" hidden></p>
 
@@ -116,5 +116,6 @@
 
   <dialog id="modal" aria-labelledby="modal-title" class="h-[92vh] max-h-none w-[95vw] max-w-[1280px] overflow-y-auto bg-white p-0 text-ink backdrop:bg-black/50"></dialog>
   <dialog id="export-modal" aria-labelledby="export-title"></dialog>
+  <dialog id="report-lang" aria-labelledby="report-lang-title"></dialog>
 </body>
 </html>

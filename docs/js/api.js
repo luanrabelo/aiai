@@ -166,10 +166,17 @@ export async function fetchSalveSynonym(name) {
   return save("salve", name, row || { found: false, checked: true });
 }
 
-const section = async (id, name) => {
+const section = async (id, name, again = 2) => {
   const json = await getJson(`${SALVE}/fichaHtml?idFicha=${encodeURIComponent(id)}&section=${name}`);
   if (json.status !== 200) throw Object.assign(new Error(`SALVE respondeu ${json.status}: ${json.msg}`), { badId: /id da ficha/i.test(json.msg) });
-  return Array.isArray(json.data) ? {} : json.data || {};
+  const data = Array.isArray(json.data) ? {} : json.data || {};
+  // Só as referências têm tabela em objeto. Em outra seção é resposta trocada do SALVE: pergunta de novo.
+  if (name !== "bibliographicReferences" && data.table && !Array.isArray(data.table)) {
+    if (!again) throw new Error("Resposta inesperada do SALVE");
+    await new Promise((r) => setTimeout(r, 600));
+    return section(id, name, again - 1);
+  }
+  return data;
 };
 const SALVE_TRENDS = [[/declin|diminu|decresc/i, "Decreasing"], [/est[áa]vel/i, "Stable"], [/aument|cresc/i, "Increasing"], [/desconhec/i, "Unknown"]];
 
